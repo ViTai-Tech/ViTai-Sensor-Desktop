@@ -2,9 +2,10 @@
 """数据采集「配置项」组件（独立 widget，供主界面侧栏复用）。
 
 只负责「配置 + 录制控制」：接收 DevicePanel 检测到的 SN → 为手指选 SN
-（GF515）→ 开始采集 → 用「开始保存/停止保存」录制 episode。不包含实时
-预览画面（预览由 MultiSensorViewer 负责），录制线程推来的帧通过 frame_ready
-信号转发，供需要预览的宿主自行订阅。设备检测交由 DevicePanel 的刷新按钮。
+（GF515）→ 用「开始保存/停止保存」录制 episode。开始/停止采集与重新标定
+统一由 DevicePanel 顶部的「开始/停止/校准」按钮触发（宿主调用本组件方法）。
+不包含实时预览画面（预览由 MultiSensorViewer 负责），录制线程推来的帧通过
+frame_ready 信号转发，供需要预览的宿主自行订阅。设备检测交由 DevicePanel 的刷新按钮。
 
 采集所需的 Worker / 手指标定组件 / 文案由 app.capture_engine 提供
 （与 app/sensor_worker.py 同类的纯逻辑模块，不含界面）。
@@ -61,6 +62,8 @@ class CaptureConfigWidget(QWidget):
     streaming_ready = pyqtSignal(bool)
     # episode 状态变化 (bool on, str desc)
     episode_ready = pyqtSignal(bool, str)
+    # 采集线程运行态变化；宿主据此复用顶部「开始/停止/校准」按钮
+    capture_state_changed = pyqtSignal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -110,25 +113,14 @@ class CaptureConfigWidget(QWidget):
         v.addWidget(self._sub)
         v.addSpacing(4)
 
-        # 采集/停止按钮（检测交由 DevicePanel 的刷新按钮；导入配置仅 GF515 显示）
+        # 导入配置仅 GF515 显示；采集/停止/重新标定统一由顶部工具栏控制
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.import_btn = QPushButton(tr("btn_import"))
         self.import_btn.setVisible(False)  # GF515 才显示，由 set_devices 控制
-        self.start_btn = QPushButton(tr("btn_start"))
-        self.stop_btn = QPushButton(tr("btn_stop"))
-        self.recalib_btn = QPushButton(tr("btn_recalib"))
-        self.start_btn.setEnabled(False)
-        self.stop_btn.setEnabled(False)
-        self.recalib_btn.setEnabled(False)   # 出流后才可重新标定
         self.import_btn.clicked.connect(self._import_config)
-        self.start_btn.clicked.connect(self._start)
-        self.stop_btn.clicked.connect(self._shutdown)
-        self.recalib_btn.clicked.connect(self._recalibrate)
         btn_row.addWidget(self.import_btn)
-        btn_row.addWidget(self.start_btn)
-        btn_row.addWidget(self.stop_btn)
-        btn_row.addWidget(self.recalib_btn)
+        btn_row.addStretch(1)
         v.addLayout(btn_row)
 
         v.addWidget(self._finger_widget)
@@ -207,8 +199,6 @@ class CaptureConfigWidget(QWidget):
         self._title.setText(tr("app_title"))
         self._sub.setText(tr("panel_subtitle"))
         self.import_btn.setText(tr("btn_import"))
-        self.start_btn.setText(tr("btn_start"))
-        self.stop_btn.setText(tr("btn_stop"))
         self._store.setTitle(tr("store_title"))
         self.task_edit.setPlaceholderText(tr("task_placeholder"))
         self._store_form.labelForField(self.task_edit).setText(tr("label_folder"))
@@ -216,7 +206,6 @@ class CaptureConfigWidget(QWidget):
         self._save_box.setTitle(tr("save_group"))
         for key, cb in self._save_checks.items():
             cb.setText(tr(f"save_{key}"))
-        self.recalib_btn.setText(tr("btn_recalib"))
         self._seg.setTitle(tr("seg_title"))
         self.seg_start_btn.setText(tr("btn_seg_start"))
         self.seg_end_btn.setText(tr("btn_seg_end"))
@@ -240,7 +229,7 @@ class CaptureConfigWidget(QWidget):
         self._gf515 = gf515
         self._finger_widget.setVisible(gf515)
         self.import_btn.setVisible(gf515)
-        self._sync_start_button()
+        self._refresh_recording_ui()
 
     # -- 渲染线程（出流）状态：由宿主 ViewerPage 注入 --
     def set_rendering_sns_provider(self, cb):
@@ -249,12 +238,10 @@ class CaptureConfigWidget(QWidget):
         出流校验以渲染线程为准：扫描到但未连接/未出流的 SN 不应被采集。
         """
         self._rendering_sns_cb = cb
-        self._sync_start_button()
 
     def set_rendering_streaming(self, on):
         """宿主通知渲染线程出流状态变化（SensorWorker 启动/停止）。"""
         self._rendering_streaming = bool(on)
-        self._sync_start_button()
         self._refresh_recording_ui()
 
     def set_sensor_workers_provider(self, cb):
@@ -283,18 +270,15 @@ class CaptureConfigWidget(QWidget):
         except Exception:
             return []
 
-    def _sync_start_button(self):
-        """「开始采集」可用态：以渲染线程出流为准，未接管时退回扫描列表。"""
-        rendering = self._rendering_streaming
-        ready = bool(self._sns) if rendering is None else (
-            rendering and bool(self._streaming_sns()))
-        self.start_btn.setEnabled(ready and not self.is_running())
-
     def _streaming_active(self):
-        """采集线程在跑且渲染线程在出流（宿主未接管时只看采集线程）。"""
-        return (self._worker is not None and self._worker.isRunning()
-                and (self._rendering_streaming is None
-                     or self._rendering_streaming))
+        """外侧渲染线程是否在出流（决定「开始保存」能否点击）。
+
+        宿主接管时以渲染线程为准：只要有出流就允许开始保存，不再依赖
+        采集线程是否已启动；宿主未接管时退回采集线程自身状态。
+        """
+        if self._rendering_streaming is not None:
+            return bool(self._rendering_streaming and self._streaming_sns())
+        return self._worker is not None and self._worker.isRunning()
 
     def _import_config(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -307,6 +291,19 @@ class CaptureConfigWidget(QWidget):
             self.status.setText(msg)
         else:
             QMessageBox.warning(self, tr("import_warn_title"), msg)
+
+    # -- 供宿主顶部工具栏复用（替代原有的面板内三个按钮）--
+    def start_capture(self):
+        """对应顶部「开始」：开始采集。"""
+        self._start()
+
+    def stop_capture(self):
+        """对应顶部「停止」：停止采集，渲染出流不受影响。"""
+        self._shutdown()
+
+    def recalibrate(self):
+        """对应顶部「校准」：重新标定采集基线。"""
+        self._recalibrate()
 
     def _start(self):
         # 防重入：整个启动流程（含下面的基线确认弹窗）期间只允许一次。
@@ -344,10 +341,9 @@ class CaptureConfigWidget(QWidget):
             self._worker.finished.connect(self._on_finished)
             self._push_spec()  # 注入当前渲染模式，出流第一帧就按正确模式跑
             self._worker.start()
-            self.start_btn.setEnabled(False)
+            self.capture_state_changed.emit(True)
             if self._gf515:
                 self._finger_widget.set_enabled(False)
-            self.stop_btn.setEnabled(True)
             self.status.setText(tr("starting"))
         finally:
             self._starting = False
@@ -355,6 +351,7 @@ class CaptureConfigWidget(QWidget):
     def _shutdown(self):
         if self._worker is not None:
             self._worker.request_stop()
+        self.capture_state_changed.emit(False)
         self.setFocus()
 
     def is_running(self):
@@ -371,6 +368,15 @@ class CaptureConfigWidget(QWidget):
         if self._worker is not None and self._worker.isRunning():
             self._worker.discard_episode()
 
+    def stop_active_episode(self):
+        """停止正在录制的 episode，效果等同点击「停止保存」。
+
+        宿主停止渲染流输出时调用：若正在保存数据，则同步结束录制并落盘，
+        让「开始保存」在流重新输出后回到可点状态。
+        """
+        if self.has_active_episode():
+            self._seg_stop()
+
     def shutdown(self):
         """关闭时调用：停采集 worker 线程并等待其释放传感器。"""
         if self._worker is not None:
@@ -379,7 +385,7 @@ class CaptureConfigWidget(QWidget):
                 if not self._worker.wait(5000):
                     self.status.setText(tr("shutdown_timeout"))
         self._worker = None
-        self._sync_start_button()
+        self.capture_state_changed.emit(False)
 
     # -- episode 录制动作 --
     def _seg_start(self):
@@ -394,6 +400,11 @@ class CaptureConfigWidget(QWidget):
             QMessageBox.warning(self, tr("start_no_type_title"),
                                 tr("start_no_type_msg"))
             return
+        # 外设有出流即可保存：采集线程尚未启动时按需拉起（含基线确认）
+        if self._worker is None or not self._worker.isRunning():
+            self._start()
+            if self._worker is None or not self._worker.isRunning():
+                return
         self._push_spec()
         self._worker.start_episode()
         self.setFocus()
@@ -435,7 +446,6 @@ class CaptureConfigWidget(QWidget):
         self.status.setText(msg)
 
     def _on_streaming(self, on):
-        self.recalib_btn.setEnabled(bool(on))
         self._refresh_recording_ui()
 
     def _on_episode(self, on, desc):
@@ -457,8 +467,7 @@ class CaptureConfigWidget(QWidget):
         if self._worker is not None:
             self._worker.wait(5000)
             self._worker = None
-        self._sync_start_button()
+        self.capture_state_changed.emit(False)
         self._finger_widget.set_enabled(True)
-        self.seg_start_btn.setEnabled(False)
-        self.seg_end_btn.setEnabled(False)
-        self.stop_btn.setEnabled(False)
+        # 外侧仍有出流时，「开始保存」继续保持可用
+        self._refresh_recording_ui()

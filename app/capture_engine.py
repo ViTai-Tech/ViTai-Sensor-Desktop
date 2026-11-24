@@ -55,9 +55,10 @@ STRINGS = {
     # 应用 / 面板
     "app_title": {"zh": "ViTai 传感器数据采集", "en": "ViTai Sensor Data Capture"},
     "panel_subtitle": {
-        "zh": "检测设备 → 为手指选 SN → 开始采集 → 用「开始保存/停止保存」录制 episode。q / Esc 停止。",
-        "en": "Detect → assign SN to fingers → start capture → record episodes with Start/Stop Saving. q / Esc to stop.",
+        "zh": "检测设备 → 为手指选 SN  → 用「开始保存/停止保存」录制 episode。q / Esc 停止。",
+        "en": "Detect → assign SN to fingers → record episodes with Start/Stop Saving. q / Esc to stop.",
     },
+    
     # 手 / 手指
     "hand_right": {"zh": "右手", "en": "Right hand"},
     "hand_left": {"zh": "左手", "en": "Left hand"},
@@ -511,7 +512,7 @@ class SegmentRecorder:
         self._close_segment()
 
     def _handle(self, b):
-        idx = int(b["idx"])
+        idx: int = int(b["idx"])
         if idx < self._next:
             return
         while self._next < idx:          # 缺口补位

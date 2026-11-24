@@ -133,24 +133,13 @@ class ViewerPage(QWidget):
         return panel is not None and panel.is_running()
 
     def confirm_leave_capture(self):
-        """采集进行中时询问是否停止采集。
+        """有正在录制的 episode 时询问是否保存。
 
         「退出数据采集」与「返回首页」共用这段询问流程。
-        返回 True 表示可以继续（未在采集，或用户确认停止）；False 表示用户取消。
+        返回 True 表示可以继续；False 表示用户取消。
         """
         if not self.is_capturing():
             return True
-
-        ans = QMessageBox.question(
-            self,
-            "退出数据采集",
-            "退出数据采集需要先停止当前的数据采集。\n"
-            "确认要停止采集并退出吗？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            return False
 
         if self.capture_panel.has_active_episode():
             box = QMessageBox(self)
@@ -208,6 +197,11 @@ class ViewerPage(QWidget):
 
         panel_state = None
         viewer_sns = []
+        capture_was_visible = bool(
+            getattr(self, "_capture_visible", False)
+            and getattr(self, "capture_panel", None) is not None
+            and self.capture_panel.isVisible()
+        )
         if hasattr(self, "device_panel"):
             panel_state = self.device_panel.export_ui_state()
             self.device_panel.prepare_destroy()
@@ -232,6 +226,9 @@ class ViewerPage(QWidget):
             self.device_panel.apply_ui_state(panel_state)
             # 重建后重新应用类别过滤
             self.device_panel.set_category(self.category)
+
+        if capture_was_visible:
+            self._show_capture()
 
         if viewer_sns:
             self.multi_viewer.set_sensors(viewer_sns)
@@ -321,6 +318,11 @@ class ViewerPage(QWidget):
         self._start_all_workers()
 
     def _on_stop(self):
+        # 停止渲染流输出时，若正在保存数据则同步停止保存（等同点「停止保存」），
+        # 保证录制正常收尾落盘；随后再停渲染 worker。
+        panel = getattr(self, "capture_panel", None)
+        if panel is not None:
+            panel.stop_active_episode()
         self._stop_all_workers()
         self._fps.clear()
         self.set_status("已停止")

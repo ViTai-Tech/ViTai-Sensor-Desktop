@@ -62,7 +62,7 @@ class SensorRowWidget(QFrame):
         name.setWordWrap(True)
         name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         name_l.addWidget(name)
-
+        name_l.addSpacing(5)
         tag = QLabel(model_tag)
         tag.setFixedWidth(100)
         tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -72,7 +72,7 @@ class SensorRowWidget(QFrame):
             "border-radius: 6px; padding: 2px 0;"
         )
         name_l.addWidget(tag)
-
+        name_l.addSpacing(10)
         # 帧率：放在 tag 下方，与每个传感器一一对应
         self.fps_label = QLabel("帧率: --")
         self.fps_label.setFixedWidth(100)
@@ -80,9 +80,10 @@ class SensorRowWidget(QFrame):
         self.fps_label.setFont(QFont("", 9))
         self.fps_label.setStyleSheet("color: #94a3b8;")
         name_l.addWidget(self.fps_label)
+        name_l.addSpacing(10)
 
         # 滑动状态：放在 tag 下方（帧率之下）
-        self.slip_label = QLabel("● --")
+        self.slip_label = QLabel("●\n--")
         self.slip_label.setFixedWidth(100)
         self.slip_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.slip_label.setFont(QFont("", 8, QFont.Weight.Bold))
@@ -221,7 +222,7 @@ class SensorRowWidget(QFrame):
             self.slip_label.setStyleSheet("color: #fbbf24;")
         else:
             self.slip_label.setStyleSheet("color: #34d399;")
-        self.slip_label.setText(f"● {name}")
+        self.slip_label.setText(f"●\n{name}")
 
     def set_fps(self, fps):
         if fps is None:

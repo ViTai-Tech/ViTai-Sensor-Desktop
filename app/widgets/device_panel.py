@@ -68,6 +68,8 @@ class DevicePanel(QWidget):
         self._connected = False
         self._streaming = False
         self._had_devices = False
+        # 数据采集面板是否展开；顶部按钮始终控制渲染流输出，只由此处 _streaming 驱动
+        self._capture_active = False
         self._scan_worker = None
         self._weight_dir = None
         self._category = None  # 当前类别过滤（None=不过滤）
@@ -328,12 +330,14 @@ class DevicePanel(QWidget):
         self._update_buttons()
 
     def _on_start(self):
+        # 顶部「开始」控制渲染流输出（与采集面板是否展开无关）
         self._streaming = True
         self.on_hidden()
         self._update_buttons()
         self.start_request.emit()
 
     def _on_stop(self):
+        # 顶部「停止」停止渲染流输出；录制联动由宿主在 stop_request 槽里处理
         self._streaming = False
         self.on_shown()
         self._update_buttons()
@@ -367,6 +371,7 @@ class DevicePanel(QWidget):
         self._connected = False
         self._streaming = False
         self._had_devices = False
+        self._capture_active = False
         self._last_raw_sns = None
         self._refresh_timer.stop()
         self.sn_check_combo.clear_items()
@@ -379,13 +384,15 @@ class DevicePanel(QWidget):
         self.connect_btn.setEnabled(has_selection and not self._connected)
         self.refresh_btn.setEnabled(not self._connected)
         self.sn_check_combo.setEnabled(not self._connected)
+        self.marker_spin.setEnabled(not self._connected)
+        self.weight_btn.setEnabled(not self._connected)
+        self.data_capture_btn.setEnabled(True)
+
+        # 顶部按钮只由渲染流状态 _streaming 单一驱动，与采集面板是否展开无关
         self.disconnect_btn.setEnabled(self._connected and not self._streaming)
         self.calib_btn.setEnabled(self._connected)
         self.start_btn.setEnabled(self._connected and not self._streaming)
         self.stop_btn.setEnabled(self._connected and self._streaming)
-        self.marker_spin.setEnabled(not self._connected)
-        self.weight_btn.setEnabled(not self._connected)
-        self.data_capture_btn.setEnabled(True)
 
     def _restore_settings(self):
         try:
@@ -473,12 +480,23 @@ class DevicePanel(QWidget):
         return self._weight_dir
 
     def _on_data_capture(self):
-        """点击后请求主窗口切换数据采集面板的显示/隐藏。"""
+        """点击后校验连接状态，再请求切换数据采集面板的显示/隐藏。"""
+        if self._capture_active:
+            # 已展开时始终允许收起，避免连接异常后无法退出面板
+            self.data_capture_request.emit()
+            return
+        if not self._connected:
+            QMessageBox.warning(
+                self, "未连接设备",
+                "请先选择传感器并点击【连接】按钮，连接设备后再打开数据采集配置面板。"
+            )
+            return
         self.data_capture_request.emit()
 
     def set_capture_active(self, active):
-        """反映数据采集面板是否展开：切换「数据采集」按钮文案与高亮。"""
-        if active:
+        """反映数据采集面板是否展开：切换按钮文案、高亮与顶部按钮可用态。"""
+        self._capture_active = bool(active)
+        if self._capture_active:
             self.data_capture_btn.setText("退出采集")
             self.data_capture_btn.setObjectName("DangerBtn")
         else:
@@ -486,6 +504,7 @@ class DevicePanel(QWidget):
             self.data_capture_btn.setObjectName("GhostBtn")
         self.data_capture_btn.style().unpolish(self.data_capture_btn)
         self.data_capture_btn.style().polish(self.data_capture_btn)
+        self._update_buttons()
 
     def get_marker_size(self):
         return self.marker_spin.value()
