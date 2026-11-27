@@ -254,7 +254,7 @@ class CaptureConfigWidget(QWidget):
         task = _sanitize_name(self.task_edit.text(), "unnamed")
         self.path_label.setText(os.path.join(DATA_DIR, task) + "/")
 
-    # -- 文案刷新（语言切换按钮已移除，保留以备 UI 热更新复用）--
+    # -- 文案刷新（语言切换回调，由 capture_engine 统一触发）--
     def retranslate(self):
         """语言切换时刷新本组件所有静态文案。"""
         self._title.setText(tr("app_title"))

@@ -229,24 +229,6 @@ class DevicePanel(QWidget):
             self._had_devices = False
         self._update_buttons()
 
-    def _apply_category_filter(self):
-        """对当前下拉框中的 SN 重新按类别过滤（用于切换类别 / UI 热更新后）。"""
-        current = self.sn_check_combo.all_items()
-        filtered = filter_sns_by_category(current, self._category)
-        if filtered == current:
-            self._update_buttons()
-            return
-        previous = set(self.sn_check_combo.checked_items())
-        self.sn_check_combo.clear_items()
-        if filtered:
-            self.sn_check_combo.add_select_all_item()
-            for sn in filtered:
-                self.sn_check_combo.add_item(sn, checked=(sn in previous))
-        else:
-            self.sn_check_combo.add_placeholder("未找到设备")
-        self.devices_scanned.emit(filtered)
-        self._update_buttons()
-
     def _on_scan_error(self, msg):
         # 出错后强制下一次成功扫描重建列表，避免把"错误"占位误判为未变化
         self._last_raw_sns = None
@@ -471,66 +453,3 @@ class DevicePanel(QWidget):
 
     def get_marker_offsets(self):
         return [10, 10, 10, 10]
-
-    def export_ui_state(self):
-        """导出控件状态，供 UI 热更新后恢复。"""
-        return {
-            "connected": self._connected,
-            "streaming": self._streaming,
-            "had_devices": self._had_devices,
-            "weight_dir": self._weight_dir,
-            "marker_size": self.marker_spin.value(),
-            "checked_sns": list(self.sn_check_combo.checked_items()),
-            "all_sns": list(self.sn_check_combo.all_items()),
-            "last_sns": self._last_raw_sns,
-            "model_text": self.model_label.text(),
-            "weight_text": self.weight_label.text(),
-            "weight_style": self.weight_label.styleSheet(),
-        }
-
-    def apply_ui_state(self, state):
-        """恢复 export_ui_state 导出的状态。"""
-        if not state:
-            return
-
-        self._connected = bool(state.get("connected"))
-        self._streaming = bool(state.get("streaming"))
-        self._had_devices = bool(state.get("had_devices"))
-        self._last_raw_sns = state.get("last_sns")
-        self._weight_dir = state.get("weight_dir")
-
-        marker = state.get("marker_size")
-        if isinstance(marker, int):
-            self.marker_spin.setValue(marker)
-
-        self.model_label.setText(state.get("model_text") or "型号 · --")
-        self.weight_label.setText(state.get("weight_text") or "默认")
-        style = state.get("weight_style")
-        if style:
-            self.weight_label.setStyleSheet(style)
-
-        all_sns = state.get("all_sns") or []
-        checked = set(state.get("checked_sns") or [])
-        self.sn_check_combo.clear_items()
-        if all_sns:
-            self.sn_check_combo.add_select_all_item()
-            for sn in all_sns:
-                self.sn_check_combo.add_item(sn, checked=(sn in checked))
-        elif self._had_devices:
-            self.sn_check_combo.add_placeholder("未找到设备")
-
-        if self._category is not None:
-            self._apply_category_filter()
-
-        if self._connected:
-            self._refresh_timer.stop()
-        else:
-            self.on_shown()
-
-        self._update_buttons()
-
-    def prepare_destroy(self):
-        """销毁前停止定时扫描，避免回调打到已删除控件。"""
-        self._refresh_timer.stop()
-        if self._scan_worker is not None and self._scan_worker.isRunning():
-            self._scan_worker.blockSignals(True)

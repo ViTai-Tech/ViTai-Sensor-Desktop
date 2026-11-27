@@ -1,5 +1,5 @@
 {
-  "include": ["app", "main.py", "dev.py", "build.py"],
+  "include": ["app", "main.py", "build.py"],
   "exclude": ["**/__pycache__", "**/*.pyc"],
   "typeCheckingMode": "basic",
   "pythonVersion": "3.10",

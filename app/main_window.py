@@ -124,30 +124,6 @@ class MainWindow(QMainWindow):
         # 进入页面时立即刷新一次设备列表
         page.on_shown()
 
-    # ------------------------------------------------------------------ #
-    # 热更新：首页无状态直接重建；各查看器页保留 worker 连接就地刷新
-    # ------------------------------------------------------------------ #
-    def reload_ui(self):
-        was_home = self.stack.currentWidget() is self.home_page
-
-        # 重建首页
-        self.stack.removeWidget(self.home_page)
-        self.home_page.deleteLater()
-        self.home_page = HomePage()
-        self.home_page.category_selected.connect(self._open_category)
-        self.home_page.set_live_sns_provider(self._streaming_sns)
-        self.stack.insertWidget(0, self.home_page)
-
-        # 各查看器页就地刷新（保留传感器连接）
-        for page in self._viewer_pages.values():
-            page.reload_ui()
-
-        self.status_bar.showMessage("UI 已热更新", 2000)
-        print("[reload] UI 已就地刷新（传感器连接保留）")
-
-        if was_home:
-            self.stack.setCurrentWidget(self.home_page)
-
     def closeEvent(self, event):
         for page in self._viewer_pages.values():
             try:

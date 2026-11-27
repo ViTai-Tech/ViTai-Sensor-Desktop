@@ -62,11 +62,6 @@ class ViewerPage(QWidget):
         self._connect_signals()
 
     def _setup_ui(self):
-        # 局部导入，便于 UI 热更新后拿到 reload 过的类
-        from app.widgets.device_panel import DevicePanel
-        from app.widgets.multi_sensor_viewer import MultiSensorViewer
-        from app.widgets.capture_config import CaptureConfigWidget
-
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -171,64 +166,6 @@ class ViewerPage(QWidget):
         self.device_panel.calibrate_request.connect(self._on_calibrate)
         self.device_panel.devices_scanned.connect(self.capture_panel.set_devices)
         self.device_panel.back_requested.connect(self.back_requested.emit)
-
-    def _disconnect_panel_signals(self):
-        panel = getattr(self, "device_panel", None)
-        if panel is None:
-            return
-        for signal in (
-            panel.connect_request,
-            panel.disconnect_request,
-            panel.start_request,
-            panel.stop_request,
-            panel.calibrate_request,
-            panel.devices_scanned,
-            panel.back_requested,
-        ):
-            try:
-                signal.disconnect()
-            except TypeError:
-                pass
-
-    def reload_ui(self):
-        """就地重建 UI，保留传感器 worker 连接。"""
-        from app.ui_hot_reload import reload_widget_modules
-
-        panel_state = None
-        viewer_sns = []
-        if hasattr(self, "device_panel"):
-            panel_state = self.device_panel.export_ui_state()
-            self.device_panel.prepare_destroy()
-            self._disconnect_panel_signals()
-
-        if getattr(self, "capture_panel", None) is not None:
-            try:
-                self.capture_panel.shutdown()
-            except Exception:
-                pass
-
-        if hasattr(self, "multi_viewer"):
-            viewer_sns = self.multi_viewer.sensor_sns()
-
-        reload_widget_modules()
-        self._setup_ui()
-        self._connect_signals()
-        self._layout_capture()
-        # 新面板需重新同步当前渲染线程出流状态
-        self.capture_panel.set_rendering_streaming(bool(self._rendering_sns()))
-
-        if panel_state is not None:
-            self.device_panel.apply_ui_state(panel_state)
-            # 重建后重新应用类别过滤
-            self.device_panel.set_category(self.category)
-
-        if viewer_sns:
-            self.multi_viewer.set_sensors(viewer_sns)
-            if self._workers:
-                self.multi_viewer.set_loading(viewer_sns, False)
-
-        if self.isVisible():
-            self.device_panel.on_shown()
 
     # ------------------------------------------------------------------ #
     # worker 管理
