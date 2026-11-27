@@ -43,7 +43,8 @@ class SensorRowWidget(QFrame):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
 
-        # 传感器名称（行首）：SN + 型号标识 tag
+        # 传感器名称（行首）：SN + 型号标识 tag（WTUVL 不渲染型号 tag）
+        show_model_tag = not self.sn.upper().startswith("WTUVL")
         if self.sn.upper().startswith("GF515"):
             model_tag = "GF515"
             tag_color = "#60a5fa"  # 蓝
@@ -57,6 +58,7 @@ class SensorRowWidget(QFrame):
         name_l = QVBoxLayout(name_col)
         name_l.setContentsMargins(0, 0, 0, 0)
         name_l.setSpacing(4)
+        label_width = 130
 
         # 上下各放一个可伸缩间隔，把这组标签作为整体在当前行空间内垂直居中，
         # 避免多余行高被平均分配到每个 QLabel 上而把标签拉开。
@@ -64,24 +66,25 @@ class SensorRowWidget(QFrame):
 
         name = QLabel(self.sn)
         name.setObjectName("SensorNameLabel")
-        name.setFixedWidth(100)
+        name.setFixedWidth(label_width)
         name.setWordWrap(True)
         name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         name_l.addWidget(name)
-        name_l.addSpacing(5)
-        tag = QLabel(model_tag)
-        tag.setFixedWidth(100)
-        tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        tag.setFont(QFont("", 10, QFont.Weight.Bold))
-        tag.setStyleSheet(
-            f"color: #ffffff; background-color: {tag_color}; "
-            "border-radius: 6px; padding: 2px 0;"
-        )
-        name_l.addWidget(tag)
+        if show_model_tag:
+            name_l.addSpacing(5)
+            tag = QLabel(model_tag)
+            tag.setFixedWidth(label_width)
+            tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tag.setFont(QFont("", 10, QFont.Weight.Bold))
+            tag.setStyleSheet(
+                f"color: #ffffff; background-color: {tag_color}; "
+                "border-radius: 6px; padding: 2px 0;"
+            )
+            name_l.addWidget(tag)
         name_l.addSpacing(10)
         # 帧率：放在 tag 下方，与每个传感器一一对应
         self.fps_label = QLabel("帧率: --")
-        self.fps_label.setFixedWidth(100)
+        self.fps_label.setFixedWidth(label_width)
         self.fps_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.fps_label.setFont(QFont("", 9))
         self.fps_label.setStyleSheet("color: #94a3b8;")
@@ -90,7 +93,7 @@ class SensorRowWidget(QFrame):
 
         # 滑动状态：放在 tag 下方（帧率之下）
         self.slip_label = QLabel("●\n--")
-        self.slip_label.setFixedWidth(100)
+        self.slip_label.setFixedWidth(label_width)
         self.slip_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.slip_label.setFont(QFont("", 8, QFont.Weight.Bold))
         self.slip_label.setStyleSheet("color: #34d399;")

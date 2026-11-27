@@ -2,7 +2,7 @@
 """数据采集「配置项」组件（独立 widget，供主界面侧栏复用）。
 
 只负责「配置 + 录制控制」：接收 DevicePanel 检测到的 SN → 为手指选 SN
-（GF515）→ 用「开始保存/停止保存」录制 episode。开始/停止采集与重新标定
+（GF515 / WTUVL 灵巧手）→ 用「开始保存/停止保存」录制 episode。开始/停止采集与重新标定
 统一由 DevicePanel 顶部的「开始/停止/校准」按钮触发（宿主调用本组件方法）。
 不包含实时预览画面（预览由 MultiSensorViewer 负责）。设备检测交由
 DevicePanel 的刷新按钮。
@@ -39,18 +39,19 @@ from app.capture_engine import (
     _sanitize_name,
     tr,
 )
+from app.sensor_categories import category_for_sn
 
-# GF515 系列传感器才需要「左右手 / 手指」标定与配置导入；其它型号（如 GF225）
-# 直接以 SN 录制。型号以 SN 前缀判定（与 multi_sensor_viewer / image_viewer 一致）。
-GF515_PREFIX = "GF515"
+# 灵巧手（GF515 / WTUVL）才需要「左右手 / 手指」标定与配置导入；其它型号
+# （如 GF225 / GF220）直接以 SN 录制。类别定义统一复用 app.sensor_categories。
+_HAND_CATEGORY = "hand"
 
 # 采集配置面板宽度：同时作为最小/最大值，使面板固定在该宽度
 CAPTURE_PANEL_WIDTH = 400
 
 
-def _is_gf515_fleet(sns):
-    """已连接传感器是否全部为 GF515（空列表视为否）。"""
-    return bool(sns) and all(s.upper().startswith(GF515_PREFIX) for s in sns)
+def _is_hand_fleet(sns):
+    """已连接传感器是否全部为灵巧手（GF515 / WTUVL；空列表视为否）。"""
+    return bool(sns) and all(category_for_sn(s) == _HAND_CATEGORY for s in sns)
 
 
 class _PathLabel(QLabel):
@@ -153,7 +154,7 @@ class CaptureConfigWidget(QWidget):
         self._rendering_streaming = None
         # 渲染线程 worker 表提供者：采集复用同一台设备，避免二次开相机
         self._sensor_workers_cb = None
-        self._gf515 = False  # 当前设备是否均为 GF515（决定是否显示手指标定）
+        self._hand_device = False  # 当前设备是否均为灵巧手（决定是否显示手指标定）
         self._finger_widget = FingerAssignWidget()
 
         self._setup_ui()
@@ -194,18 +195,18 @@ class CaptureConfigWidget(QWidget):
         # v.addWidget(self._sub)
         # v.addSpacing(4)
 
-        # 导入配置仅 GF515 显示；采集/停止/重新标定统一由顶部工具栏控制
+        # 导入配置仅灵巧手显示；采集/停止/重新标定统一由顶部工具栏控制
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.import_btn = QPushButton(tr("btn_import"))
-        self.import_btn.setVisible(False)  # GF515 才显示，由 set_devices 控制
+        self.import_btn.setVisible(False)  # 灵巧手才显示，由 set_devices 控制
         self.import_btn.clicked.connect(self._import_config)
         btn_row.addWidget(self.import_btn)
         btn_row.addStretch(1)
         v.addLayout(btn_row)
 
         v.addWidget(self._finger_widget)
-        self._finger_widget.setVisible(False)  # GF515 才显示，由 set_devices 控制
+        self._finger_widget.setVisible(False)  # 灵巧手才显示，由 set_devices 控制
 
         # 存储设置
         self._store = QGroupBox(tr("store_title"))
@@ -301,20 +302,20 @@ class CaptureConfigWidget(QWidget):
 
     # -- 设备来源（来自 DevicePanel 的扫描结果）--
     def set_devices(self, sns):
-        """注入扫描到的 SN，并按型号决定「左右手指标定 / 导入配置」的显隐。
+        """注入扫描到的 SN，并按设备类别决定「左右手指标定 / 导入配置」的显隐。
 
         - 更新手指标定下拉框的可选项；
-        - 仅当全部传感器均为 GF515 时，才显示左右手指标定与导入配置按钮
-          （其它型号如 GF225 不需要手指映射，直接以 SN 录制）；
+        - 仅当全部传感器均为灵巧手（GF515 / WTUVL）时，才显示左右手指标定与导入配置按钮
+          （其它型号如 GF225 / GF220 不需要手指映射，直接以 SN 录制）；
         - 这里只是扫描列表，真正的出流/采集 SN 以宿主渲染线程为准。
         """
         sns = list(sns or [])
         self._sns = sns
         self._finger_widget.set_sns(sns)
-        gf515 = _is_gf515_fleet(sns)
-        self._gf515 = gf515
-        self._finger_widget.setVisible(gf515)
-        self.import_btn.setVisible(gf515)
+        hand = _is_hand_fleet(sns)
+        self._hand_device = hand
+        self._finger_widget.setVisible(hand)
+        self.import_btn.setVisible(hand)
         self._refresh_recording_ui()
 
     # -- 渲染线程（出流）状态：由宿主 ViewerPage 注入 --
@@ -404,7 +405,7 @@ class CaptureConfigWidget(QWidget):
                 QMessageBox.warning(self, tr("start_no_device_title"),
                                     tr("start_no_device_msg"))
                 return
-            if self._gf515:
+            if self._hand_device:
                 labels = self._finger_widget.labels_for(sensors_sn)
             else:
                 labels = list(sensors_sn)
@@ -413,7 +414,7 @@ class CaptureConfigWidget(QWidget):
                                        tr("baseline_confirm_msg"))
             if ans != QMessageBox.StandardButton.Yes:
                 return
-            if self._gf515:
+            if self._hand_device:
                 self._finger_widget.save_config()
             # 复用渲染线程已打开的设备（同一台相机不能并发打开）
             self._worker = DataCaptureWorker(
@@ -427,7 +428,7 @@ class CaptureConfigWidget(QWidget):
             self._push_spec()  # 注入当前渲染模式，出流第一帧就按正确模式跑
             self._worker.start()
             self.capture_state_changed.emit(True)
-            if self._gf515:
+            if self._hand_device:
                 self._finger_widget.set_enabled(False)
             self.status.setText(tr("starting"))
         finally:
