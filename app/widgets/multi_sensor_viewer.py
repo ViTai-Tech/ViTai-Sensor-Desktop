@@ -9,14 +9,14 @@ from PyQt6.QtWidgets import (
     QScrollBar,
     QCheckBox,
 )
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QGuiApplication, QFont
 
 from app.widgets.image_viewer import ImageLabel
 from app.widgets.depth_3d_view import Depth3DWidget, DepthViewWidget
 from app.widgets.point_cloud_view import PointCloudWidget
 from app.widgets.data_panel import ForcePlots, FORCE_COLORS
-from pyvitaisdk import VTSDataType
+from app.sdk import VTSDataType
 import numpy as np
 
 class SensorRowWidget(QFrame):

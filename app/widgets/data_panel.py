@@ -2,11 +2,11 @@ import sys
 
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QGroupBox
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
+from PyQt6.QtGui import QGuiApplication, QFont
 import pyqtgraph as pg
 import numpy as np
 from collections import deque
-from pyvitaisdk import VTSDataType
+from app.sdk import VTSDataType
 
 
 _MONO_FONT = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
@@ -132,6 +132,9 @@ class ForcePlots(QWidget):
             self.curves[key].setData(x, arr[:, i])
 
         # 右侧固定数值
+        self.fx_value.setText(f"{arr[-1, 0]:.3f}")
+        self.fy_value.setText(f"{arr[-1, 1]:.3f}")
+        self.fz_value.setText(f"{arr[-1, 2]:.3f}")
         self.fx_value.setText(f"{arr[-1, 0]:.3f}")
         self.fy_value.setText(f"{arr[-1, 1]:.3f}")
         self.fz_value.setText(f"{arr[-1, 2]:.3f}")

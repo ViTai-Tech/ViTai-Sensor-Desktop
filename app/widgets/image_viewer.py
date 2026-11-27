@@ -2,10 +2,10 @@ import sys
 
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel
 from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QImage, QPixmap, QFont
+from PyQt6.QtGui import QGuiApplication, QImage, QPixmap, QFont
 import cv2
 import numpy as np
-from pyvitaisdk import VTSDataType
+from app.sdk import VTSDataType
 
 
 _MONO_FONT = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
@@ -145,7 +145,7 @@ class ForceValueWidget(QWidget):
         layout.setSpacing(18)
 
         val_font = QFont(_MONO_FONT, 28, QFont.Weight.Bold)
-        lbl_font = QFont("", 14, QFont.Weight.Bold)
+        lbl_font = QFont(QGuiApplication.font().family(), 14, QFont.Weight.Bold)
 
         fx_row = QHBoxLayout()
         fx_row.setSpacing(8)

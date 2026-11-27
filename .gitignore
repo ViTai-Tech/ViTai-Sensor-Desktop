@@ -27,5 +27,11 @@ app/widgets/weight/
 # Packaging metadata
 *.egg-info/
 
+# 构建生成文件
+/ViTaiViewer.spec
+/app/build_info.py
 app/capture_client/data/
 app/capture_client/config/sensor_fingers.json
+
+# 崩溃日志
+/crash.log
