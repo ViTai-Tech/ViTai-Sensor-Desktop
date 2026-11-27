@@ -10,6 +10,8 @@ hand / gripper 拆成两个独立路由的查看器。主窗口 MainWindow 作�
 负责在 Home 页与各 ViewerPage 之间切换。
 """
 
+import json
+import os
 import time
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
@@ -33,9 +35,68 @@ from app.sensor_worker import SensorWorker
 from app.sensor_categories import get_category
 from app.sdk import VTSDataType
 
-from app.widgets.device_panel import DevicePanel
+from app.widgets.device_panel import DevicePanel, SETTINGS_FILE
 from app.widgets.multi_sensor_viewer import MultiSensorViewer
 from app.widgets.capture_config import CaptureConfigWidget
+
+
+# --------------------------------------------------------------------------- #
+# 预览帧率控制
+#
+# 逐帧在 GUI 线程做 OpenCV 着色 + QPixmap 平滑缩放 + 折线图重绘非常昂贵，
+# 多路同时出流时事件队列会积压到按钮/输入框完全无响应。
+#
+# 帧率来源优先级：
+#   1. settings.json 的 "preview_fps"（"auto"/"high"/"medium"/"low"/数字）
+#   2. auto：按传感器路数 + 本机 CPU 核心数自适应（低配更激进降频）
+#
+# 采集读的是 SensorWorker.latest_data()，与预览推送解耦，降频不影响落盘完整性。
+# --------------------------------------------------------------------------- #
+PREVIEW_FPS_PRESETS = {"high": 30, "medium": 20, "low": 12}
+PREVIEW_FPS_DEFAULT = 30       # auto / 高配、低路数
+PREVIEW_FPS_MIN = 5
+PREVIEW_FPS_MAX = 60
+PREVIEW_FEW_THRESHOLD = 4      # auto 模式下超过该路数降频
+PREVIEW_FPS_CROWDED = 12
+LOW_CPU_CORES = 4              # CPU 逻辑核心数 <= 此值视为低配
+PREVIEW_FPS_LOW_CPU_MIN = 8    # 低配且多路时的兜底帧率
+
+
+def _load_preview_fps_setting():
+    """读取 settings.json 的 preview_fps 配置，异常时回退 'auto'。"""
+    try:
+        if os.path.exists(SETTINGS_FILE):
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            v = data.get("preview_fps", "auto")
+            return v if isinstance(v, (str, int, float)) else "auto"
+    except Exception:
+        pass
+    return "auto"
+
+
+def _resolve_preview_fps(n_sensors):
+    """根据配置 + 路数 + CPU 能力计算实际预览帧率。"""
+    cfg = _load_preview_fps_setting()
+    # 显式数字：直接作为帧率（夹在合理范围）
+    if isinstance(cfg, (int, float)) and not isinstance(cfg, bool):
+        return max(PREVIEW_FPS_MIN, min(PREVIEW_FPS_MAX, int(cfg)))
+    key = str(cfg).strip().lower()
+    if key in PREVIEW_FPS_PRESETS:
+        return PREVIEW_FPS_PRESETS[key]
+    if key != "auto":
+        # 非法配置按 auto 处理
+        key = "auto"
+
+    # auto：低配机器更保守，路数更多时进一步降频
+    cores = os.cpu_count() or LOW_CPU_CORES + 1
+    low_cpu = cores <= LOW_CPU_CORES
+    threshold = max(2, PREVIEW_FEW_THRESHOLD - 1) if low_cpu else PREVIEW_FEW_THRESHOLD
+    if n_sensors < threshold:
+        return PREVIEW_FPS_DEFAULT
+    if low_cpu and n_sensors >= threshold + 1:
+        return PREVIEW_FPS_LOW_CPU_MIN
+    return PREVIEW_FPS_CROWDED
 
 
 class ViewerPage(QWidget):
@@ -52,6 +113,8 @@ class ViewerPage(QWidget):
         self._workers = {}   # sn -> SensorWorker
         self._configs = []   # 已连接的传感器配置
         self._fps = {}       # sn -> 最近帧率
+        self._last_preview_ts = {}  # sn -> 上次刷新预览的单调时间（显示节流）
+        self._preview_fps = PREVIEW_FPS_DEFAULT  # 当前实际预览帧率
         # 停止超时、仍在自行退出的 worker（sn -> SensorWorker）。卡在 SDK 打开/
         # 标定里的线程不能强杀，只能等它自然退出后再回收。
         self._orphan_workers = {}
@@ -166,6 +229,7 @@ class ViewerPage(QWidget):
         self.device_panel.calibrate_request.connect(self._on_calibrate)
         self.device_panel.devices_scanned.connect(self.capture_panel.set_devices)
         self.device_panel.back_requested.connect(self.back_requested.emit)
+        # self.device_panel.preview_fps_changed.connect(self._on_preview_fps_changed)  # 档位选项暂注释
 
     # ------------------------------------------------------------------ #
     # worker 管理
@@ -203,6 +267,8 @@ class ViewerPage(QWidget):
         self.multi_viewer.set_loading(sns, True)
 
         self._fps.clear()
+        self._last_preview_ts.clear()  # 重启出流后首帧立即显示，清掉 loading
+        self._preview_fps = _resolve_preview_fps(len(sns))
 
         marker_size = self.device_panel.get_marker_size()
         offsets = self.device_panel.get_marker_offsets()
@@ -215,7 +281,7 @@ class ViewerPage(QWidget):
                 marker_size,
                 offsets,
                 weight_dir,
-                display_freq=30,
+                display_freq=self._preview_fps,
             )
             worker.data_ready.connect(
                 lambda data, sn=sn: self._on_data_ready(sn, data)
@@ -263,7 +329,25 @@ class ViewerPage(QWidget):
                 worker.calibrate()
         self.transient_message.emit("已重新校准", 2000)
 
+    # 档位选项暂注释，默认自动（档位变更处理方法一并禁用）
+    # def _on_preview_fps_changed(self):
+    #     old = self._preview_fps
+    #     self._preview_fps = _resolve_preview_fps(len(self._configs))
+    #     self._last_preview_ts.clear()
+    #     msg = f"预览帧率: {self._preview_fps}fps"
+    #     if self._rendering_sns() and self._preview_fps > old:
+    #         msg += "（提高推送频率需重新连接）"
+    #     self.transient_message.emit(msg, 3000)
+
     def _on_data_ready(self, sn, data):
+        # 每路独立节流：丢弃超出 _preview_fps 的显示帧，给 GUI 线程留出
+        # 处理按钮/输入事件的余量。采集读 latest_data()，不依赖此回调，
+        # 因此这里丢帧不会造成落盘数据缺失。
+        now = time.monotonic()
+        if now - self._last_preview_ts.get(sn, 0.0) < 1.0 / self._preview_fps:
+            return
+        self._last_preview_ts[sn] = now
+
         self.multi_viewer.set_loading([sn], False)
         self.multi_viewer.update_data(sn, data)
         if VTSDataType.TIME_STAMP in data:

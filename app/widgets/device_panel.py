@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QHBoxLayout,
     QPushButton,
-    QComboBox,
+    # QComboBox,  # 预览档位选项暂注释
     QLabel,
     QGroupBox,
     QSpinBox,
@@ -59,6 +59,7 @@ class DevicePanel(QWidget):
     calibrate_request = pyqtSignal()
     back_requested = pyqtSignal()  # 请求返回首页
     devices_scanned = pyqtSignal(list)  # 扫描到的 SN 列表（供采集配置复用，免去重复检测）
+    # preview_fps_changed = pyqtSignal()  # 预览档位变更（档位选项暂注释，默认自动）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -168,6 +169,18 @@ class DevicePanel(QWidget):
         layout.addWidget(self.weight_label)
 
         layout.addStretch()
+
+        # 预览帧率档位选项暂不展示，默认走自动（按路数/CPU 决定）：
+        # layout.addWidget(QLabel("预览"))
+        # self.fps_combo = QComboBox()
+        # self.fps_combo.addItem("自动", "auto")
+        # self.fps_combo.addItem("高 30", "high")
+        # self.fps_combo.addItem("中 20", "medium")
+        # self.fps_combo.addItem("低 12", "low")
+        # self.fps_combo.setFixedWidth(78)
+        # self.fps_combo.setToolTip("预览刷新帧率；多路传感器卡顿时可手动降频")
+        # self.fps_combo.currentIndexChanged.connect(self._on_preview_fps_changed)
+        # layout.addWidget(self.fps_combo)
 
     def _start_scan(self):
         if self._scan_worker is not None and self._scan_worker.isRunning():
@@ -376,17 +389,38 @@ class DevicePanel(QWidget):
                     self.weight_label.setStyleSheet(
                         "color: #34d399; font-size: 12px; font-weight: 600;"
                     )
+                # 预览帧率档位恢复（档位选项暂注释，默认自动）
+                # fps = str(data.get("preview_fps", "auto")).lower()
+                # idx = self.fps_combo.findData(fps)
+                # self.fps_combo.blockSignals(True)
+                # self.fps_combo.setCurrentIndex(idx if idx >= 0 else 0)
+                # self.fps_combo.blockSignals(False)
         except Exception:
             pass
 
     def _save_settings(self):
         try:
-            data = {"weight_dir": self._weight_dir or ""}
+            # 保留已有字段（避免覆盖其它页面/组件写入的设置）
+            data = {}
+            if os.path.exists(SETTINGS_FILE):
+                with open(SETTINGS_FILE, "r") as f:
+                    data = json.load(f)
+            data["weight_dir"] = self._weight_dir or ""
+            # data["preview_fps"] = self.fps_combo.currentData() or "auto"
             os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
             with open(SETTINGS_FILE, "w") as f:
                 json.dump(data, f)
         except Exception:
             pass
+
+    # 档位选项暂注释，默认自动（档位切换相关方法一并禁用）
+    # def _on_preview_fps_changed(self):
+    #     """用户切换帧率档位：持久化并通知宿主。"""
+    #     self._save_settings()
+    #     self.preview_fps_changed.emit()
+    #
+    # def get_preview_fps_setting(self):
+    #     return self.fps_combo.currentData() or "auto"
 
     def _find_sn_weight_folder(self, weight_dir, sn):
         """在权重目录中查找匹配给定SN的子文件夹，返回文件夹路径或None."""

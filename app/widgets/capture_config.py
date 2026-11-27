@@ -4,8 +4,8 @@
 只负责「配置 + 录制控制」：接收 DevicePanel 检测到的 SN → 为手指选 SN
 （GF515）→ 用「开始保存/停止保存」录制 episode。开始/停止采集与重新标定
 统一由 DevicePanel 顶部的「开始/停止/校准」按钮触发（宿主调用本组件方法）。
-不包含实时预览画面（预览由 MultiSensorViewer 负责），录制线程推来的帧通过
-frame_ready 信号转发，供需要预览的宿主自行订阅。设备检测交由 DevicePanel 的刷新按钮。
+不包含实时预览画面（预览由 MultiSensorViewer 负责）。设备检测交由
+DevicePanel 的刷新按钮。
 
 采集所需的 Worker / 手指标定组件 / 文案由 app.capture_engine 提供
 （与 app/sensor_worker.py 同类的纯逻辑模块，不含界面）。
@@ -132,8 +132,6 @@ class CaptureConfigWidget(QWidget):
     存储设置 + 保存内容 + 任务录制 + 底部状态行，整体可滚动。
     """
 
-    # 录制线程推来的帧包 {"tiles", "stats", "labels"}（供需要预览的宿主订阅）
-    frame_ready = pyqtSignal(object)
     # 出流状态变化（bool）
     streaming_ready = pyqtSignal(bool)
     # episode 状态变化 (bool on, str desc)
@@ -425,7 +423,6 @@ class CaptureConfigWidget(QWidget):
             self._worker.streaming.connect(self.streaming_ready.emit)
             self._worker.episode_changed.connect(self._on_episode)
             self._worker.episode_changed.connect(self.episode_ready.emit)
-            self._worker.frame.connect(self._on_frame)
             self._worker.finished.connect(self._on_finished)
             self._push_spec()  # 注入当前渲染模式，出流第一帧就按正确模式跑
             self._worker.start()
@@ -558,10 +555,6 @@ class CaptureConfigWidget(QWidget):
         if on:
             self.status.setText(tr("episode_recording", desc=desc))
         self._refresh_recording_ui()
-
-    def _on_frame(self, payload):
-        """采集线程推来的预览包：仅转发给需要预览的宿主，本组件不渲染。"""
-        self.frame_ready.emit(payload)
 
     def _recalibrate(self):
         """「重新标定」：SDK 重设背景，深度/marker 基线随下一帧重建。"""

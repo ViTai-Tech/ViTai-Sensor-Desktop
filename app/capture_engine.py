@@ -5,7 +5,7 @@
     - DataCaptureWorker / SegmentRecorder：后台采集 + 分段写盘（episode）
     - FingerAssignWidget：左右手 ↔ SN 标定与配置持久化
     - ColorCheckBox / tr() / STRINGS：共享的自绘复选框与中英文文案
-预览网格、按钮、状态栏等界面在 app/widgets/capture_config.py。
+配置项与录制控件在 app/widgets/capture_config.py；实时预览由宿主查看器负责。
 
 依赖: PyQt6、pyvitaisdk、opencv、numpy（安装步骤见 README）。
 力模型解析 / 滑动状态等工具已内联在本文件内，无其它项目内依赖。
@@ -241,8 +241,6 @@ def _finger_labels():
 # --------------------------------------------------------------------------- #
 # 力模型解析 / 滑动状态（内联实现；原先复用 debug_read_all_sensors.py，现已独立）
 # --------------------------------------------------------------------------- #
-NOISE_FLOOR = 0.016   # 形变死区：深度差绝对值低于此值视为噪声（与预览面板上色用同一阈值）
-
 # 滑动状态（VTSlipState）：1 CONTACT / 2 INCIPIENT_SLIP / 3 PARTIAL_SLIP
 # 4 COMPLETE_SLIP / 5 NO_OBJ / 6 STEADY_HOLD；-1 表示本帧没取到
 SLIP_STATE_DOC = (
@@ -470,10 +468,6 @@ ARRAY_SAVE_TYPES = ("MARKER_ORIGIN_VECTOR", "MARKER_CURRENT_VECTOR",
 def _save_dir(kind):
     """落盘目录统一用 SDK 类型名的小写（WARPED_IMG -> warped_img）。"""
     return kind.lower()
-
-
-# 预览单格（4 面板并排）发给 GUI 前的最大宽度；每面板约 TILE_MAX_WIDTH/4
-TILE_MAX_WIDTH = 960
 
 
 def _npy_header(shape, descr, total=None):
@@ -729,8 +723,8 @@ class DataCaptureWorker(QThread):
     """数据采集：标定 + 出流 + 按「开始保存 / 停止保存」录制 episode（分段落盘）。
 
     保存内容由 set_spec 注入的 save 集合决定（SAVE_TYPES 中的 SDK 类型名），
-    决定的是「落盘哪些类型」；预览所需的图像/深度图每帧恒取（见 _make_tile），
-    其余数据类型按勾选追加请求。产物结构：
+    决定的是「落盘哪些类型」；时间戳恒取用于帧去重，其余数据类型按可用类型请求。
+    产物结构：
         data/<task>/episode_<N>/frames_index.csv   逐帧时间轴总表
         data/<task>/episode_<N>/meta.json
         data/<task>/episode_<N>/<sn>/calibrate.png
@@ -738,12 +732,10 @@ class DataCaptureWorker(QThread):
 
     信号：
         status(str)
-        frame(dict)                {"tiles": {sn: BGR}, "stats": {sn: {...}}, "labels": {sn: str}}
         streaming(bool)            开始/结束持续出流
         episode_changed(bool, str) episode 开始/停止 + 描述
     """
     status = pyqtSignal(str)
-    frame = pyqtSignal(object)
     streaming = pyqtSignal(bool)
     episode_changed = pyqtSignal(bool, str)
 
@@ -855,18 +847,15 @@ class DataCaptureWorker(QThread):
                 return
 
             sn_list = [sn for sn, _s in sensors]
-            # 预览 4 面板（见 _make_tile）恒需的数据类型；「保存内容」勾选只决定是否落盘
-            PREVIEW_DTS = (VTSDataType.TIME_STAMP, VTSDataType.RAW_IMG, VTSDataType.WARPED_IMG,
-                           VTSDataType.DIFF_IMG, VTSDataType.DEPTH_MAP, VTSDataType.MARKER_IMG)
-            DEPTH_VMAX = 0.3                # 预览上色量程（NOISE_FLOOR 用模块级常量）
-            statics = {}          # SN -> {"calibrate", "depth_base"（仅预览用）}
+            # 时间戳恒取（帧去重 / frames_index）；图像等类型由 SAVE_DTYPES 按需追加
+            BASE_DTS = (VTSDataType.TIME_STAMP,)
+            statics = {}          # SN -> {"calibrate"}（首帧标定图，供 calibrate.png 使用）
             slip_bad = set()      # 请求 SLIP_STATE 失败过的 SN（该台本次出流不再请求 slip）
             start_t = time.monotonic()
             frame_count = 0
             fps_est = 30.0
             self.streaming.emit(True)
             self.status.emit(tr("cap_streaming", n=len(sensors)))
-            tick = 0
 
             while self._active.is_set():
                 with self._lock:
@@ -889,9 +878,9 @@ class DataCaptureWorker(QThread):
                     statics = {}
                     self.status.emit(tr("recalibrated"))
 
-                # 本帧要取的数据类型：预览所需的图像/深度图恒取，
-                # 其余按「保存内容」勾选追加（力/滑动受设备能力约束，见下方）
-                dts = list(PREVIEW_DTS)
+                # 本帧要取的数据类型：时间戳恒取，其余按可用类型追加
+                # （力/滑动受设备能力约束，见下方）
+                dts = list(BASE_DTS)
                 for name, dt in SAVE_DTYPES.items():
                     if name not in ("FORCE6D_VECTOR", "SLIP_STATE") and dt not in dts:
                         dts.append(dt)
@@ -954,7 +943,7 @@ class DataCaptureWorker(QThread):
                         }
                         self._last_frames[sn] = frames[sn]
                         updated = True
-                        # 出流首帧（或重标定后首帧）：只留预览需要的静态图与深度基准
+                        # 出流首帧（或重标定后首帧）：留静态标定图供 calibrate.png 使用
                         st = statics.setdefault(sn, {})
                         if "calibrate" not in st:
                             img = frames[sn]["CALIBRATE_IMG"]
@@ -964,9 +953,6 @@ class DataCaptureWorker(QThread):
                                 img = frames[sn]["RAW_IMG"]
                             if img is not None:
                                 st["calibrate"] = np.asarray(img).copy()
-                        # 深度基准仅用于预览相对形变着色，不再落盘
-                        if "depth_base" not in st and frames[sn]["DEPTH_MAP"] is not None:
-                            st["depth_base"] = np.asarray(frames[sn]["DEPTH_MAP"], np.float32).copy()
                     except VTSError as e:
                         self.status.emit(tr("cap_read_err", sn=sn, e=e))
 
@@ -986,7 +972,7 @@ class DataCaptureWorker(QThread):
                         self._recording = False
                     self.episode_changed.emit(False, "")
 
-                # 本轮没有任何新帧（共享模式下渲染线程尚未更新）→ 不重复落盘/预览
+                # 本轮没有任何新帧（共享模式下渲染线程尚未更新）→ 不重复落盘
                 if not updated:
                     self.msleep(4)
                     continue
@@ -1001,28 +987,6 @@ class DataCaptureWorker(QThread):
                         [idx, wall.strftime("%Y-%m-%dT%H:%M:%S.%f")]
                         + [int((frames.get(sn) or {}).get("ts") or 0) for sn in sn_list])
                     rec["next_frame"] += 1
-
-                # 预览（隔帧发，减轻 GUI 负担）
-                tick += 1
-                if tick % 2 == 0:
-                    tiles, stats = {}, {}
-                    for sn in sn_list:
-                        f = frames.get(sn)
-                        if not f:
-                            continue
-                        tile = self._make_tile(f, statics.get(sn) or {},
-                                               NOISE_FLOOR, DEPTH_VMAX)
-                        if tile is not None:
-                            tiles[sn] = tile
-                        fv = f.get("FORCE6D_VECTOR")
-                        stats[sn] = {
-                            "SLIP_STATE": f.get("SLIP_STATE"),
-                            "fabs": (float(np.linalg.norm(fv[:3]))
-                                     if fv is not None and not np.isnan(fv[0]) else None),
-                        }
-                    if tiles:
-                        self.frame.emit({"tiles": tiles, "stats": stats,
-                                         "labels": dict(zip(sn_list, sensor_labels))})
 
                 frame_count += 1
                 fps_est = frame_count / max(time.monotonic() - start_t, 1e-6)
@@ -1058,47 +1022,6 @@ class DataCaptureWorker(QThread):
             self.streaming.emit(False)
             if not failed:
                 self.status.emit(tr("cap_stopped"))
-
-    @staticmethod
-    def _make_tile(f, st, noise_floor, depth_vmax):
-        """拼单传感器预览格：warped + diff + marker 图 + 深度形变伪彩，四面板并排。
-
-        主画面 warped 拿不到时退回 raw；深度面板画相对首帧基线的形变，
-        |形变| < noise_floor 视为噪声。
-        """
-        primary = f.get("WARPED_IMG")
-        primary = (_raw_to_bgr(primary) if primary is not None
-                   else _raw_to_bgr(f.get("RAW_IMG")))
-        if primary is None:
-            return None
-        h, w = primary.shape[:2]
-        parts = [primary]
-        # diff / marker 面板：SDK 直接给的整幅图；尺寸与主画面不一致时先对齐再并排
-        for img in (f.get("DIFF_IMG"), f.get("MARKER_IMG")):
-            bgr = _raw_to_bgr(img) if img is not None else None
-            if bgr is None:
-                continue
-            if bgr.shape[:2] != (h, w):
-                bgr = cv2.resize(bgr, (w, h))
-            parts.append(bgr)
-        # 深度面板：相对基线的形变伪彩
-        d = f.get("DEPTH_MAP")
-        if d is not None:
-            rel = np.asarray(d, np.float32)
-            base = st.get("depth_base")
-            if base is not None:
-                rel = rel - base
-                rel[np.abs(rel) < noise_floor] = 0.0
-            tmp = np.clip(np.abs(rel) / depth_vmax * 255, 0, 255).astype(np.uint8)
-            cm = cv2.applyColorMap(tmp, cv2.COLORMAP_JET)
-            if cm.shape[:2] != (h, w):
-                cm = cv2.resize(cm, (w, h))
-            parts.append(cm)
-        tile = np.hstack(parts) if len(parts) > 1 else parts[0]
-        h, w = tile.shape[:2]
-        if w > TILE_MAX_WIDTH:   # 发给 GUI 前降尺寸，减轻主线程开销
-            tile = cv2.resize(tile, (TILE_MAX_WIDTH, int(h * TILE_MAX_WIDTH / w)))
-        return tile
 
     # -- episode 录制会话 --
     def _begin_episode(self, sensors, sn_list, sensor_labels, force_models, slip_bad, statics,
