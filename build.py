@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Build script for ViTaiViewer - auto-detects Windows/Linux."""
 
+import importlib.util
 import re
 import sys
 import platform
 import subprocess
+import zipfile
 from pathlib import Path
 
 
@@ -13,6 +15,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 
 # 构建信息输出文件
 BUILD_INFO_FILE = PROJECT_ROOT / "app" / "build_info.py"
+
+# SDK wheel 中需要显式 collect 的包。
+# vitai_marker 通过 ctypes 按 __file__ 拼路径加载 libtracking.so，
+# PyInstaller 无法静态发现该数据文件，必须显式收集。
+SDK_PACKAGE_ALLOWLIST = {"pyvitaisdk", "vitai_marker"}
 
 
 def get_git_branch():
@@ -126,6 +133,30 @@ def get_sdk_names(wheel):
         raise ValueError(f"Unsupported SDK wheel: {wheel.name}")
     module = "bcvts_gel" if distribution == "bcvts_gel" else "pyvitaisdk"
     return distribution, module
+
+
+def get_sdk_packages(wheel):
+    """Return the SDK packages that must be collected explicitly.
+
+    Only pyvitaisdk and vitai_marker need explicit collection. The other
+    sibling packages are reached by normal PyInstaller analysis, while
+    vitai_marker loads libtracking.so via ctypes at a path relative to
+    __file__ and would otherwise be missing from the frozen app.
+    """
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+
+    packages = {
+        name.split("/", 1)[0]
+        for name in names
+        if "/" in name
+    }
+    return [
+        package
+        for package in sorted(SDK_PACKAGE_ALLOWLIST)
+        if package in packages
+        and importlib.util.find_spec(package) is not None
+    ]
 
 
 def write_build_info(wheel_path):
@@ -252,8 +283,13 @@ def build_exe(wheel):
         dst = str(Path(asset).parent.as_posix())
         cmd += ["--add-data", f"{src}{sep}{dst}"]
 
+    sdk_packages = get_sdk_packages(wheel)
+    if sdk_module not in sdk_packages:
+        sdk_packages.append(sdk_module)
+    for package in sdk_packages:
+        cmd += ["--collect-all", package]
+
     cmd += [
-        "--collect-all", sdk_module,
         "--copy-metadata", sdk_distribution,
         "--exclude-module", excluded_sdk,
         "--collect-submodules", "scipy",
