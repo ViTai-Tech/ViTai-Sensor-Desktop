@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QFileDialog,
 )
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtCore import pyqtSignal, Qt, QSize
 
 from app.capture_engine import (
     CONFIG_DIR,
@@ -43,10 +43,59 @@ from app.capture_engine import (
 # 直接以 SN 录制。型号以 SN 前缀判定（与 multi_sensor_viewer / image_viewer 一致）。
 GF515_PREFIX = "GF515"
 
+# 采集配置面板宽度：同时作为最小/最大值，使面板固定在该宽度
+CAPTURE_PANEL_WIDTH = 400
+
 
 def _is_gf515_fleet(sns):
     """已连接传感器是否全部为 GF515（空列表视为否）。"""
     return bool(sns) and all(s.upper().startswith(GF515_PREFIX) for s in sns)
+
+
+class _SelectAllCheckBox(ColorCheckBox):
+    """全选复选框：修正自绘内容与原生点击热区/尺寸不一致的问题。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def sizeHint(self):
+        s = super().sizeHint()
+        w = (self._BOX + self._GAP
+             + self.fontMetrics().horizontalAdvance(self.text()) + 6)
+        return QSize(max(s.width(), w), s.height())
+
+    def hitButton(self, pos):
+        # 自绘的勾选框与文字都落在整个控件区域内，均可点击
+        return self.rect().contains(pos)
+
+
+class _SaveTypeGroupBox(QGroupBox):
+    """保存数据类型分组框：框内右上角放一个「全选」复选框。
+
+    只负责把复选框定位到框内右上角，不改变 QGroupBox 的边框与 title 样式。
+    """
+
+    def __init__(self, title, parent=None):
+        super().__init__(title, parent)
+        self.select_all = _SelectAllCheckBox(tr("save_select_all"), self)
+        self.select_all.setMinimumHeight(20)
+        self._place_select_all()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_select_all()
+
+    def _place_select_all(self):
+        w = self.select_all.sizeHint().width()
+        self.select_all.setFixedWidth(w)
+        self.select_all.move(self.width() - w - 12, 20)
+        # 类型复选框被布局拉伸到整行且层级更高，会把全选框压在下面
+        self.select_all.raise_()
+
+    def retranslate(self):
+        self.select_all.setText(tr("save_select_all"))
+        self._place_select_all()
 
 
 class CaptureConfigWidget(QWidget):
@@ -84,7 +133,8 @@ class CaptureConfigWidget(QWidget):
 
         self._setup_ui()
         self._refresh_path()
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(CAPTURE_PANEL_WIDTH)
+        self.setMaximumWidth(CAPTURE_PANEL_WIDTH)
         _RETRANSLATE.append(self.retranslate)
 
     def _setup_ui(self):
@@ -104,14 +154,20 @@ class CaptureConfigWidget(QWidget):
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         title_row.addWidget(self._title)
+        self.help_btn = QPushButton("?")
+        self.help_btn.setObjectName("HelpBtn")
+        self.help_btn.setFixedSize(22, 22)
+        self.help_btn.setToolTip(tr("panel_subtitle"))
+        self.help_btn.setCursor(Qt.CursorShape.WhatsThisCursor)
+        title_row.addWidget(self.help_btn)
         title_row.addStretch(1)
         v.addLayout(title_row)
 
-        self._sub = QLabel(tr("panel_subtitle"))
-        self._sub.setObjectName("panelSub")
-        self._sub.setWordWrap(True)
-        v.addWidget(self._sub)
-        v.addSpacing(4)
+        # self._sub = QLabel(tr("panel_subtitle"))
+        # self._sub.setObjectName("panelSub")
+        # self._sub.setWordWrap(True)
+        # v.addWidget(self._sub)
+        # v.addSpacing(4)
 
         # 导入配置仅 GF515 显示；采集/停止/重新标定统一由顶部工具栏控制
         btn_row = QHBoxLayout()
@@ -141,15 +197,20 @@ class CaptureConfigWidget(QWidget):
         v.addWidget(self._store)
 
         # 保存内容：每类数据一个复选框；采集线程按勾选向 SDK 请求数据类型
-        self._save_box = QGroupBox(tr("save_group"))
+        self._save_box = _SaveTypeGroupBox(tr("save_group"))
+        self._save_box.select_all.toggled.connect(self._on_select_all_toggled)
         save_col = QVBoxLayout(self._save_box)
+        # save_col.setSpacing(6)
         self._save_checks = {}
         for key in SAVE_TYPES:
             cb = ColorCheckBox(tr(f"save_{key}"))
-            cb.setChecked(key not in ("diff", "raw"))   # 默认不勾 diff 视频与原生视频
+            cb.setMinimumHeight(20)   # 自绘 18px 勾选框上下留白，避免贴边裁切
+            cb.setChecked(key  in ("CALIBRATE_IMG", "WARPED_IMG"))   # 默认勾 CALIBRATE_IMG WARPED_IMG
             cb.toggled.connect(self._push_spec)
+            cb.toggled.connect(self._refresh_select_all)
             self._save_checks[key] = cb
             save_col.addWidget(cb)
+        self._refresh_select_all()
         v.addWidget(self._save_box)
 
         # 任务录制（episode）
@@ -204,6 +265,7 @@ class CaptureConfigWidget(QWidget):
         self._store_form.labelForField(self.task_edit).setText(tr("label_folder"))
         self._store_form.labelForField(self.path_label).setText(tr("label_path"))
         self._save_box.setTitle(tr("save_group"))
+        self._save_box.retranslate()
         for key, cb in self._save_checks.items():
             cb.setText(tr(f"save_{key}"))
         self._seg.setTitle(tr("seg_title"))
@@ -414,6 +476,24 @@ class CaptureConfigWidget(QWidget):
             return
         self._worker.stop_episode()
         self.setFocus()
+
+    def _on_select_all_toggled(self, checked):
+        """全选复选框：勾选则全部选中，取消则一个都不选。"""
+        for cb in self._save_checks.values():
+            if cb.isChecked() != checked:
+                cb.blockSignals(True)
+                cb.setChecked(checked)
+                cb.blockSignals(False)
+        self._push_spec()
+
+    def _refresh_select_all(self):
+        """但凡有一个类型未勾选，全选复选框就不勾选；全勾上才勾选。"""
+        cb = self._save_box.select_all
+        all_checked = all(c.isChecked() for c in self._save_checks.values())
+        if cb.isChecked() != all_checked:
+            cb.blockSignals(True)
+            cb.setChecked(all_checked)
+            cb.blockSignals(False)
 
     def _push_spec(self):
         """把当前 UI 的录制选项（任务名 + 勾选的保存内容）推给采集线程。"""

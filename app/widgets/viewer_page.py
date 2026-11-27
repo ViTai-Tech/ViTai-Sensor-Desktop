@@ -14,13 +14,19 @@ import time
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QApplication,
     QWidget,
     QVBoxLayout,
     QHBoxLayout,
     QSplitter,
+    QAbstractSpinBox,
+    QComboBox,
+    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QLabel,
     QMessageBox,
+    QTextEdit,
 )
 
 from app.sensor_worker import SensorWorker
@@ -50,7 +56,7 @@ class ViewerPage(QWidget):
         # 标定里的线程不能强杀，只能等它自然退出后再回收。
         self._orphan_workers = {}
         self._pending_sns = set()  # 孤儿 worker 的 SN：相机可能仍被占用
-        self._capture_visible = False  # 数据采集配置面板是否展开
+        self._capture_layout_done = False  # splitter 初始尺寸是否已设置
 
         self._setup_ui()
         self._connect_signals()
@@ -89,54 +95,49 @@ class ViewerPage(QWidget):
         # 采集复用渲染线程已打开的设备（同一台相机不能并发打开）
         self.capture_panel.set_sensor_workers_provider(
             self._sensor_workers_for_capture)
-        self.capture_panel.setVisible(False)
+        # 采集面板常驻显示，不受按钮控制
         self.body_splitter.addWidget(self.capture_panel)
 
     # ------------------------------------------------------------------ #
-    # 数据采集面板的显示 / 隐藏
+    # 数据采集面板布局（面板常驻显示，不受按钮控制）
     # ------------------------------------------------------------------ #
-    def toggle_capture(self):
-        if self.capture_panel.isVisible():
-            self._hide_capture()
-        else:
-            self._show_capture()
+    def _layout_capture(self):
+        """设置查看器 / 采集面板的宽度，采集面板固定为最小宽度。"""
+        from app.widgets.capture_config import CAPTURE_PANEL_WIDTH
 
-    def _show_capture(self):
-        # 采集面板只负责配置与录制，不干预 SensorWorker：实时渲染持续运行。
-        self.capture_panel.setVisible(True)
         total = self.body_splitter.width()
         if total <= 0:
             total = self.width()
-        cfg_w = 420
+        cfg_w = CAPTURE_PANEL_WIDTH
         viewer_w = max(360, total - cfg_w)
         self.body_splitter.setSizes([viewer_w, cfg_w])
-        self.device_panel.set_capture_active(True)
-        self._capture_visible = True
-
-    def _hide_capture(self):
-        if not self.confirm_leave_capture():
-            return
-
-        try:
-            self.capture_panel.shutdown()
-        except Exception:
-            pass
-
-        self.capture_panel.setVisible(False)
-        self.device_panel.set_capture_active(False)
-        self._capture_visible = False
-        # 收起面板不影响渲染线程，无需重启传感器。
 
     def is_capturing(self):
         """数据采集是否正在进行。"""
         panel = getattr(self, "capture_panel", None)
         return panel is not None and panel.is_running()
 
+    def keyPressEvent(self, event):
+        """q / Esc 停止采集（等同配置面板的「停止采集」按钮）。
+
+        只在本页确实有采集任务时拦截，且不抢占输入框/下拉框的按键。
+        """
+        if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
+            focused = QApplication.focusWidget()
+            text_inputs = (QLineEdit, QTextEdit, QPlainTextEdit,
+                           QComboBox, QAbstractSpinBox)
+            if not isinstance(focused, text_inputs):
+                panel = getattr(self, "capture_panel", None)
+                if panel is not None and panel.is_running():
+                    panel.stop_capture()
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
     def confirm_leave_capture(self):
         """有正在录制的 episode 时询问是否保存。
 
-        「退出数据采集」与「返回首页」共用这段询问流程。
-        返回 True 表示可以继续；False 表示用户取消。
+        返回首页前调用；返回 True 表示可以继续，False 表示用户取消。
         """
         if not self.is_capturing():
             return True
@@ -146,7 +147,7 @@ class ViewerPage(QWidget):
             box.setIcon(QMessageBox.Icon.Question)
             box.setWindowTitle("保存录制")
             box.setText(
-                "当前正在录制 episode，退出数据采集将停止采集。\n"
+                "当前正在录制 episode，返回首页将停止采集。\n"
                 "是否保存正在录制的 episode？"
             )
             save_btn = box.addButton(
@@ -168,7 +169,6 @@ class ViewerPage(QWidget):
         self.device_panel.start_request.connect(self._on_start)
         self.device_panel.stop_request.connect(self._on_stop)
         self.device_panel.calibrate_request.connect(self._on_calibrate)
-        self.device_panel.data_capture_request.connect(self.toggle_capture)
         self.device_panel.devices_scanned.connect(self.capture_panel.set_devices)
         self.device_panel.back_requested.connect(self.back_requested.emit)
 
@@ -182,7 +182,6 @@ class ViewerPage(QWidget):
             panel.start_request,
             panel.stop_request,
             panel.calibrate_request,
-            panel.data_capture_request,
             panel.devices_scanned,
             panel.back_requested,
         ):
@@ -197,11 +196,6 @@ class ViewerPage(QWidget):
 
         panel_state = None
         viewer_sns = []
-        capture_was_visible = bool(
-            getattr(self, "_capture_visible", False)
-            and getattr(self, "capture_panel", None) is not None
-            and self.capture_panel.isVisible()
-        )
         if hasattr(self, "device_panel"):
             panel_state = self.device_panel.export_ui_state()
             self.device_panel.prepare_destroy()
@@ -219,6 +213,7 @@ class ViewerPage(QWidget):
         reload_widget_modules()
         self._setup_ui()
         self._connect_signals()
+        self._layout_capture()
         # 新面板需重新同步当前渲染线程出流状态
         self.capture_panel.set_rendering_streaming(bool(self._rendering_sns()))
 
@@ -226,9 +221,6 @@ class ViewerPage(QWidget):
             self.device_panel.apply_ui_state(panel_state)
             # 重建后重新应用类别过滤
             self.device_panel.set_category(self.category)
-
-        if capture_was_visible:
-            self._show_capture()
 
         if viewer_sns:
             self.multi_viewer.set_sensors(viewer_sns)
@@ -428,8 +420,9 @@ class ViewerPage(QWidget):
     def release_devices(self):
         """返回首页时调用：断开连接、停采集与出流并释放相机。
 
-        返回首页后不保留任何状态：采集面板收起、设备列表清空、查看器画面清空，
+        返回首页后不保留采集状态：设备列表清空、查看器画面清空，
         下次进入该类别页面即全新开始（重新扫描 + 重新勾选 + 重新连接）。
+        采集面板保持常驻显示，仅停止其中的采集任务。
         同时释放相机，保证首页能真实扫描到设备（SDK 枚举不到被占用的设备）。
 
         注意：采集进行中时的确认询问由 confirm_leave_capture() 负责，
@@ -446,9 +439,6 @@ class ViewerPage(QWidget):
                 panel.set_devices([])
             except Exception:
                 pass
-            panel.setVisible(False)
-            self._capture_visible = False
-            self.device_panel.set_capture_active(False)
 
         # 停出流 + 清空连接配置 + 重置查看器画面
         self._on_disconnect()
@@ -486,6 +476,9 @@ class ViewerPage(QWidget):
     def showEvent(self, ev):
         super().showEvent(ev)
         self.device_panel.on_shown()
+        if not self._capture_layout_done:
+            self._capture_layout_done = True
+            self._layout_capture()
 
     def hideEvent(self, ev):
         super().hideEvent(ev)

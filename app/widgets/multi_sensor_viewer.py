@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
     QFrame,
     QStackedWidget,
     QScrollBar,
+    QCheckBox,
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -14,7 +15,7 @@ from PyQt6.QtGui import QFont
 from app.widgets.image_viewer import ImageLabel
 from app.widgets.depth_3d_view import Depth3DWidget, DepthViewWidget
 from app.widgets.point_cloud_view import PointCloudWidget
-from app.widgets.data_panel import ForcePlots
+from app.widgets.data_panel import ForcePlots, FORCE_COLORS
 from pyvitaisdk import VTSDataType
 import numpy as np
 
@@ -121,10 +122,9 @@ class SensorRowWidget(QFrame):
         # self.depth_view_2D.set_orientation_fix(orient_fix)
         # self.depth_view.set_orientation_fix(orient_fix)
         # self.marker_view.set_orientation_fix(orient_fix)
-        # 折线图（三根独立，竖排一列）：随行高伸缩
+        # 折线图（Fx/Fy/Fz 共用一张，数值在右侧竖向排列）：随行高伸缩
         self.force_plots = ForcePlots()
-        for p in (self.force_plots.fx_plot, self.force_plots.fy_plot, self.force_plots.fz_plot):
-            p.setMinimumHeight(40)
+        self.force_plots.setMinimumHeight(72)
 
         # 右侧数据列：仅放力折线图（滑动状态已移至名称列 tag 下方）
         right_col = QWidget()
@@ -174,6 +174,10 @@ class SensorRowWidget(QFrame):
     def set_depth_mode(self, mode):
         """切换深度图显示模式（"2d" / "3d"）。"""
         self.depth_view.set_mode(mode)
+
+    def set_force_visibility(self, visible):
+        """按表头复选框状态显示/隐藏各力曲线。"""
+        self.force_plots.set_visible_axes([k for k, on in visible.items() if on])
 
     def update_data(self, data):
         # print("UPDATE_DATA", data)
@@ -331,11 +335,37 @@ class MultiSensorViewer(QWidget):
         self._depth_header.clicked.connect(self._toggle_depth_mode)
         h.addWidget(self._depth_header, 3)
 
-        # 最后一列：力
-        lab = QLabel("力  Fx / Fy / Fz")
+        # 最后一列：力，复选框控制各曲线显示，文字/勾选框颜色与数值一致
+        force_header = QWidget()
+        fh = QHBoxLayout(force_header)
+        fh.setContentsMargins(0, 0, 0, 0)
+        fh.setSpacing(6)
+        lab = QLabel("力")
         lab.setObjectName("TableHeaderCell")
         lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        h.addWidget(lab, 4)
+        fh.addWidget(lab)
+        checks_l = QHBoxLayout()
+        checks_l.setContentsMargins(0, 0, 0, 0)
+        checks_l.setSpacing(1)
+        self._force_checks = {}
+        for key, text in (("fx", "Fx"), ("fy", "Fy"), ("fz", "Fz")):
+            color = FORCE_COLORS[key]
+            cb = QCheckBox(text)
+            cb.setCursor(Qt.CursorShape.PointingHandCursor)
+            cb.setStyleSheet(
+                f"QCheckBox {{ color: {color}; font-size: 11px; font-weight: 700; }}"
+                f"QCheckBox::indicator {{ width: 12px; height: 12px; }}"
+                f"QCheckBox::indicator:unchecked {{ border: 1px solid {color}; "
+                "background-color: transparent; }"
+                f"QCheckBox::indicator:checked {{ border: 1px solid {color}; "
+                f"background-color: {color}; }}"
+            )
+            cb.setChecked(True)
+            cb.toggled.connect(self._apply_force_visibility)
+            self._force_checks[key] = cb
+            checks_l.addWidget(cb)
+        fh.addLayout(checks_l)
+        h.addWidget(force_header, 4)
 
         self._sync_depth_header()
         return header
@@ -357,6 +387,12 @@ class MultiSensorViewer(QWidget):
         # 触发样式刷新
         self._depth_header.style().unpolish(self._depth_header)
         self._depth_header.style().polish(self._depth_header)
+
+    def _apply_force_visibility(self):
+        """表头复选框状态同步到所有行（含当前显示与后续新建的行）。"""
+        visible = {key: cb.isChecked() for key, cb in self._force_checks.items()}
+        for row in self._rows.values():
+            row.set_force_visibility(visible)
 
     def wheelEvent(self, ev):
         # 滚轮翻页：下滑下一页，上滑上一页
@@ -412,10 +448,11 @@ class MultiSensorViewer(QWidget):
         self._scroll.setVisible(n > 1)
         self._scroll.setValue(0)
 
-        # 新建的行需继承当前深度图 2D/3D 显示模式
+        # 新建的行需继承当前深度图 2D/3D 显示模式与力曲线显隐状态
         mode = "3d" if self._depth_3d else "2d"
         for row in self._rows.values():
             row.set_depth_mode(mode)
+        self._apply_force_visibility()
 
     def update_data(self, sn, data):
         row = self._rows.get(sn)

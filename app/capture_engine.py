@@ -25,7 +25,7 @@ import numpy as np
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QPointF, QRect, QRectF
 from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QWidget,
+    QCheckBox, QComboBox, QGridLayout, QGroupBox, QLabel, QVBoxLayout, QWidget,
 )
 from pyvitaisdk import VTSDataType, VTSDeviceFinder, VTSensor, VTSError
 
@@ -55,7 +55,7 @@ STRINGS = {
     # 应用 / 面板
     "app_title": {"zh": "ViTai 传感器数据采集", "en": "ViTai Sensor Data Capture"},
     "panel_subtitle": {
-        "zh": "检测设备 → 为手指选 SN  → 用「开始保存/停止保存」录制 episode。q / Esc 停止。",
+        "zh": "数据录制步骤： 检测并连接设备 → （五指）为手指选 SN  → 用「开始保存/停止保存」录制 episode。q / Esc 或点击按钮可停止。",
         "en": "Detect → assign SN to fingers → record episodes with Start/Stop Saving. q / Esc to stop.",
     },
     
@@ -79,15 +79,21 @@ STRINGS = {
     "task_placeholder": {"zh": "例如 cloth；数据存到 data/<此名>/", "en": "e.g. cloth; saved to data/<name>/"},
     "label_folder": {"zh": "文件夹名", "en": "Folder name"},
     "label_path": {"zh": "保存路径", "en": "Save path"},
-    # 保存内容（按数据类型勾选）
-    "save_group": {"zh": "保存内容", "en": "Save Content"},
-    "save_warped": {"zh": "矫正视频 warped（含背景图 bg.png）", "en": "Warped video (incl. bg.png)"},
-    "save_diff": {"zh": "差异图 diff 视频", "en": "Diff image video"},
-    "save_depth": {"zh": "深度图 depth_map（含基线 depth_baseline）", "en": "Depth map (incl. baseline)"},
-    "save_marker": {"zh": "Marker 坐标（含基线 marker_baseline）", "en": "Marker positions (incl. baseline)"},
-    "save_force": {"zh": "六维力 force", "en": "6-axis force"},
-    "save_slip": {"zh": "滑动检测 slip", "en": "Slip detection"},
-    "save_raw": {"zh": "原生视频 raw", "en": "Raw video"},
+    # 保存内容（与 SAVE_TYPES 中的 SDK 类型名一一对应）
+    "save_group": {"zh": "保存数据类型", "en": "Save Content"},
+    "save_select_all": {"zh": "全选", "en": "Select All"},
+    "save_CALIBRATE_IMG": {"zh": "CALIBRATE_IMG", "en": "Calibrate image"},
+    "save_WARPED_IMG": {"zh": "WARPED_IMG", "en": "Warped image (incl. calibrate.png)"},
+    "save_RAW_IMG": {"zh": "RAW_IMG", "en": "Raw image"},
+    "save_DEPTH_MAP": {"zh": "DEPTH_MAP", "en": "Depth map (incl. baseline)"},
+    "save_DIFF_IMG": {"zh": "DIFF_IMG", "en": "Diff image"},
+    "save_MARKER_IMG": {"zh": "MARKER_IMG", "en": "Marker image"},
+    "save_MARKER_ORIGIN_VECTOR": {"zh": "MARKER_ORIGIN_VECTOR", "en": "Marker origin vector (incl. baseline)"},
+    "save_MARKER_CURRENT_VECTOR": {"zh": "MARKER_CURRENT_VECTOR", "en": "Marker current vector"},
+    "save_MARKER_OFFSET_VECTOR": {"zh": "MARKER_OFFSET_VECTOR", "en": "Marker offset vector"},
+    "save_XYZ_VECTOR": {"zh": "XYZ_VECTOR", "en": "XYZ vector"},
+    "save_FORCE6D_VECTOR": {"zh": "FORCE6D_VECTOR", "en": "6-axis force vector"},
+    "save_SLIP_STATE": {"zh": "SLIP_STATE", "en": "Slip state"},
     # 任务录制
     "seg_title": {"zh": "任务录制", "en": "Task Recording"},
     "btn_seg_start": {"zh": "开始保存", "en": "Start Saving"},
@@ -109,7 +115,6 @@ STRINGS = {
     "cap_read_err": {"zh": "读取 {sn} 出错: {e}", "en": "Error reading {sn}: {e}"},
     "cap_stopped": {"zh": "已停止采集。", "en": "Capture stopped."},
     "cap_fatal": {"zh": "采集线程异常终止: {e}", "en": "Capture thread crashed: {e}"},
-    "cap_baseline": {"zh": "{sn} 首帧基线 min={min} max={max} mean={mean}", "en": "{sn} first-frame baseline min={min} max={max} mean={mean}"},
     "cap_force_model": {
         "zh": "{sn} 力模型: {name}（来源 {src}；标定期间该指请勿按压）",
         "en": "{sn} force model: {name} (from {src}; keep this finger unloaded while calibrating)",
@@ -134,8 +139,8 @@ STRINGS = {
     "cap_episode_start": {"zh": "开始录制 episode -> {desc}", "en": "Started recording episode -> {desc}"},
     "start_no_type_title": {"zh": "未勾选保存内容", "en": "Nothing selected"},
     "start_no_type_msg": {
-        "zh": "请至少勾选一项保存内容。",
-        "en": "Select at least one data type to save.",
+        "zh": "请先在「保存数据类型」中至少勾选一个类型后再保存。",
+        "en": "Select at least one data type under Save Content before saving.",
     },
     # 配置导入
     "cfg_read_fail": {"zh": "读取配置文件失败: {e}", "en": "Failed to read config file: {e}"},
@@ -401,8 +406,24 @@ def _next_episode_index(task):
 # 分段写盘与采集
 # --------------------------------------------------------------------------- #
 SEGMENT_FRAMES = 9000   # 分段帧数（≈30fps × 5 分钟）；所有数据类型的段边界按帧号对齐
-# 可勾选的保存类型：warped / depth_map / marker_current / force / slip / diff 视频 / raw 原生视频
-SAVE_TYPES = ("warped", "depth", "marker", "force", "slip", "diff", "raw")
+# 可勾选的保存类型：直接用 SDK 的 VTSDataType 名称，勾选集合 / 落盘目录 / 文案 key 均以此为准
+SAVE_TYPES = ("CALIBRATE_IMG", "WARPED_IMG", "RAW_IMG", "DEPTH_MAP", "DIFF_IMG", "MARKER_IMG",
+              "MARKER_ORIGIN_VECTOR", "MARKER_CURRENT_VECTOR", "MARKER_OFFSET_VECTOR",
+              "XYZ_VECTOR", "FORCE6D_VECTOR", "SLIP_STATE")
+SAVE_DTYPES = {name: getattr(VTSDataType, name) for name in SAVE_TYPES
+               if hasattr(VTSDataType, name)}
+# 图像类按帧写 mp4；数组类按帧写 npy（DEPTH_MAP 单独走增量写，其余攒段内 list）。
+# CALIBRATE_IMG 只作为传感器目录根部的 calibrate.png 保存，不建目录、不逐帧落盘。
+VIDEO_SAVE_TYPES = ("RAW_IMG", "WARPED_IMG", "DIFF_IMG", "MARKER_IMG")
+ARRAY_SAVE_TYPES = ("MARKER_ORIGIN_VECTOR", "MARKER_CURRENT_VECTOR",
+                    "MARKER_OFFSET_VECTOR", "XYZ_VECTOR", "FORCE6D_VECTOR", "SLIP_STATE")
+
+
+def _save_dir(kind):
+    """落盘目录统一用 SDK 类型名的小写（WARPED_IMG -> warped_img）。"""
+    return kind.lower()
+
+
 # 预览单格（4 面板并排）发给 GUI 前的最大宽度；每面板约 TILE_MAX_WIDTH/4
 TILE_MAX_WIDTH = 960
 
@@ -458,9 +479,9 @@ class _NpySegWriter:
 class SegmentRecorder:
     """单传感器、单 episode 的分段写盘器（独立写线程，采集线程只入队，队列满丢帧计数）。
 
-    入队 bundle: {"idx", "warped", "diff", "raw", "depth", "marker", "force", "slip"}（值可为 None）。
-    帧号不连续（采集丢帧/队列丢帧）时自动补位：depth/marker/force 补 NaN、slip 补 -1、
-    视频（warped/diff/raw）重复上一帧，保证「段内索引 == episode 全局帧号 - 段起始帧」。
+    入队 bundle 的 key 与 SAVE_TYPES 中的 SDK 类型名一致（值可为 None）。
+    帧号不连续（采集丢帧/队列丢帧）时自动补位：数组类补 NaN、SLIP_STATE 补 -1、
+    图像类重复上一帧，保证「段内索引 == episode 全局帧号 - 段起始帧」。
     """
 
     def __init__(self, episode_dir, sn, save, fps):
@@ -471,17 +492,19 @@ class SegmentRecorder:
         self._next = 0                       # 期望写入的下一帧号
         self._seg = None
         self._q = queue.Queue(maxsize=180)   # ~6s 缓冲（深度帧 1.2MB × 180 ≈ 220MB/传感器）
-        self._vw = {"warped": None, "diff": None, "raw": None}
-        self._last_vis = {"warped": None, "diff": None, "raw": None}
-        self._counts = {"warped": 0, "diff": 0, "raw": 0}
+        self._vw = {k: None for k in VIDEO_SAVE_TYPES}
+        self._last_vis = {k: None for k in VIDEO_SAVE_TYPES}
+        self._counts = {k: 0 for k in VIDEO_SAVE_TYPES}
         self._depth = None
         self._depth_shape = None
-        self._marker_shape = None
-        self._nan = {"force": np.full(6, np.nan, np.float32)}
-        self._small = {"marker": [], "force": [], "slip": []}
+        self._shapes = {}                    # 类型名 -> 单帧形状
+        self._nan = {}
+        self._small = {k: [] for k in ARRAY_SAVE_TYPES}
         self._manifest = {}
         for kind in self.save_types:
-            os.makedirs(os.path.join(self._dir, kind), exist_ok=True)
+            if kind == "CALIBRATE_IMG":   # 只存根目录 calibrate.png，不建子目录
+                continue
+            os.makedirs(os.path.join(self._dir, _save_dir(kind)), exist_ok=True)
         self._th = threading.Thread(target=self._run, daemon=True)
         self._th.start()
 
@@ -530,8 +553,8 @@ class SegmentRecorder:
         def val(k):
             return None if b is None else b.get(k)
 
-        # 视频类（warped / diff / raw）：缺口重复上一帧；首帧到达时回填段内欠帧
-        for kind in ("warped", "diff", "raw"):
+        # 图像类：缺口重复上一帧；首帧到达时回填段内欠帧
+        for kind in VIDEO_SAVE_TYPES:
             if kind not in self.save_types:
                 continue
             img = val(kind)
@@ -539,7 +562,7 @@ class SegmentRecorder:
             w = self._vw[kind]
             if w is None and bgr is not None:
                 h, wd = bgr.shape[:2]
-                path = os.path.join(self._dir, kind, f"segment_{seg:06d}.mp4")
+                path = os.path.join(self._dir, _save_dir(kind), f"segment_{seg:06d}.mp4")
                 cand = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"),
                                        self._fps, (wd, h))
                 if cand.isOpened():
@@ -557,77 +580,77 @@ class SegmentRecorder:
             if bgr is not None:
                 self._last_vis[kind] = bgr
 
-        # depth：float32 原始深度图，段内逐帧增量写，缺口补 NaN
-        if "depth" in self.save_types:
-            arr = val("depth")
+        # DEPTH_MAP：float32 原始深度图，段内逐帧增量写，缺口补 NaN
+        if "DEPTH_MAP" in self.save_types:
+            arr = val("DEPTH_MAP")
             if arr is not None and self._depth_shape is None:
                 self._depth_shape = tuple(np.asarray(arr).shape)
-                self._nan["depth"] = np.full(self._depth_shape, np.nan, np.float32)
+                self._nan["DEPTH_MAP"] = np.full(self._depth_shape, np.nan, np.float32)
             if self._depth is None and self._depth_shape is not None:
                 self._depth = _NpySegWriter(
-                    os.path.join(self._dir, "depth", f"segment_{seg:06d}.npy"),
+                    os.path.join(self._dir, _save_dir("DEPTH_MAP"), f"segment_{seg:06d}.npy"),
                     self._depth_shape, "<f4")
                 for _ in range(idx - seg):   # shape 未定时欠下的帧补 NaN
-                    self._depth.append(self._nan["depth"])
+                    self._depth.append(self._nan["DEPTH_MAP"])
             if self._depth is not None:
                 self._depth.append(np.asarray(
-                    arr if arr is not None else self._nan["depth"], np.float32))
+                    arr if arr is not None else self._nan["DEPTH_MAP"], np.float32))
 
-        # marker_current：小数组攒段内 list，缺口补 NaN（shape 未定时先欠着）
-        if "marker" in self.save_types:
-            arr = val("marker")
-            if arr is not None and self._marker_shape is None:
-                self._marker_shape = tuple(np.asarray(arr).shape)
-                self._nan["marker"] = np.full(self._marker_shape, np.nan, np.float32)
-                self._small["marker"].extend(
-                    [self._nan["marker"]] * (idx - seg - len(self._small["marker"])))
-            if self._marker_shape is not None:
-                self._small["marker"].append(np.asarray(
-                    arr if arr is not None else self._nan["marker"], np.float32))
-
-        # force / slip：形状固定，直接补位
-        if "force" in self.save_types:
-            fv = val("force")
-            self._small["force"].append(np.asarray(
-                fv if fv is not None else self._nan["force"], np.float32))
-        if "slip" in self.save_types:
-            sv = val("slip")
-            self._small["slip"].append(-1 if sv is None else int(sv))
+        # 向量类小数组：攒段内 list，缺口补 NaN（shape 未定时先欠着）；slip 补 -1
+        for kind in ARRAY_SAVE_TYPES:
+            if kind not in self.save_types:
+                continue
+            arr = val(kind)
+            if kind == "SLIP_STATE":
+                self._small[kind].append(-1 if arr is None else int(arr))
+                continue
+            a = (_force6d_vector(arr) if kind == "FORCE6D_VECTOR"
+                 else (None if arr is None else np.asarray(arr, np.float32)))
+            if a is not None and kind not in self._shapes:
+                self._shapes[kind] = a.shape
+                self._nan[kind] = np.full(self._shapes[kind], np.nan, np.float32)
+                missing = idx - seg - len(self._small[kind])
+                if missing > 0:
+                    self._small[kind].extend([self._nan[kind]] * missing)
+            if kind in self._shapes:
+                self._small[kind].append(a if a is not None else self._nan[kind])
 
     def _open_segment(self, seg):
         self._seg = seg
-        self._counts = {"warped": 0, "diff": 0, "raw": 0}
-        self._vw = {"warped": None, "diff": None, "raw": None}
+        self._counts = {k: 0 for k in VIDEO_SAVE_TYPES}
+        self._vw = {k: None for k in VIDEO_SAVE_TYPES}
         self._depth = None
-        self._small = {"marker": [], "force": [], "slip": []}
+        self._small = {k: [] for k in ARRAY_SAVE_TYPES}
 
     def _close_segment(self):
         if self._seg is None:
             return
         seg = self._seg
-        for kind in ("warped", "diff", "raw"):
+        for kind in VIDEO_SAVE_TYPES:
             w = self._vw.get(kind)
             if w is not None:
                 w.release()
                 self._manifest.setdefault(kind, []).append(
-                    {"file": f"{kind}/segment_{seg:06d}.mp4",
+                    {"file": f"{_save_dir(kind)}/segment_{seg:06d}.mp4",
                      "start_frame": seg, "frames": self._counts[kind]})
                 self._vw[kind] = None
         if self._depth is not None:
             self._depth.close()
-            self._manifest.setdefault("depth", []).append(
-                {"file": f"depth/segment_{seg:06d}.npy",
+            self._manifest.setdefault("DEPTH_MAP", []).append(
+                {"file": f"{_save_dir('DEPTH_MAP')}/segment_{seg:06d}.npy",
                  "start_frame": seg, "frames": self._depth.count})
             self._depth = None
-        for kind in ("marker", "force", "slip"):
+        for kind in ARRAY_SAVE_TYPES:
             buf = self._small.get(kind)
             if buf:
-                np.save(os.path.join(self._dir, kind, f"segment_{seg:06d}.npy"),
-                        np.stack(buf))
+                arr = np.stack(buf)
+                if kind == "SLIP_STATE":
+                    arr = arr.astype(np.int8)
+                np.save(os.path.join(self._dir, _save_dir(kind), f"segment_{seg:06d}.npy"), arr)
                 self._manifest.setdefault(kind, []).append(
-                    {"file": f"{kind}/segment_{seg:06d}.npy",
+                    {"file": f"{_save_dir(kind)}/segment_{seg:06d}.npy",
                      "start_frame": seg, "frames": len(buf)})
-        self._small = {"marker": [], "force": [], "slip": []}
+        self._small = {k: [] for k in ARRAY_SAVE_TYPES}
         self._seg = None
 
 
@@ -657,13 +680,13 @@ class _SharedSensor:
 class DataCaptureWorker(QThread):
     """数据采集：标定 + 出流 + 按「开始保存 / 停止保存」录制 episode（分段落盘）。
 
-    保存内容由 set_spec 注入的 save 集合决定（warped/diff/depth/marker/force/slip/raw），
-    决定的是「落盘哪些类型」；预览所需的 warped/diff/marker 图/深度图每帧恒取（见 _make_tile），
-    marker 坐标 / 6 维力 / 滑动状态才按勾选追加请求。产物结构：
+    保存内容由 set_spec 注入的 save 集合决定（SAVE_TYPES 中的 SDK 类型名），
+    决定的是「落盘哪些类型」；预览所需的图像/深度图每帧恒取（见 _make_tile），
+    其余数据类型按勾选追加请求。产物结构：
         data/<task>/episode_<N>/frames_index.csv   逐帧时间轴总表
         data/<task>/episode_<N>/meta.json
-        data/<task>/episode_<N>/<sn>/{bg.png, depth_baseline.npy, marker_baseline.npy}
-        data/<task>/episode_<N>/<sn>/<type>/segment_XXXXXX.{mp4,npy}
+        data/<task>/episode_<N>/<sn>/calibrate.png
+        data/<task>/episode_<N>/<sn>/<小写类型名>/segment_XXXXXX.{mp4,npy}
 
     信号：
         status(str)
@@ -788,7 +811,7 @@ class DataCaptureWorker(QThread):
             PREVIEW_DTS = (VTSDataType.TIME_STAMP, VTSDataType.RAW_IMG, VTSDataType.WARPED_IMG,
                            VTSDataType.DIFF_IMG, VTSDataType.DEPTH_MAP, VTSDataType.MARKER_IMG)
             DEPTH_VMAX = 0.3                # 预览上色量程（NOISE_FLOOR 用模块级常量）
-            statics = {}          # SN -> {"bg", "depth_base", "marker_base"}（出流首帧捕获）
+            statics = {}          # SN -> {"calibrate", "depth_base"（仅预览用）}
             slip_bad = set()      # 请求 SLIP_STATE 失败过的 SN（该台本次出流不再请求 slip）
             start_t = time.monotonic()
             frame_count = 0
@@ -818,14 +841,13 @@ class DataCaptureWorker(QThread):
                     statics = {}
                     self.status.emit(tr("recalibrated"))
 
-                # 本帧要取的数据类型：预览所需的 warped/diff/marker 图/深度图恒取，
-                # 其余（marker 坐标 / 6 维力 / 滑动状态）按「保存内容」勾选追加
+                # 本帧要取的数据类型：预览所需的图像/深度图恒取，
+                # 其余按「保存内容」勾选追加（力/滑动受设备能力约束，见下方）
                 dts = list(PREVIEW_DTS)
-                if "marker" in save:
-                    dts.append(VTSDataType.MARKER_CURRENT_VECTOR)
-                    if any("marker_base" not in (statics.get(sn) or {}) for sn in sn_list):
-                        dts.append(VTSDataType.MARKER_ORIGIN_VECTOR)
-                want_force = "force" in save
+                for name, dt in SAVE_DTYPES.items():
+                    if name not in ("FORCE6D_VECTOR", "SLIP_STATE") and dt not in dts:
+                        dts.append(dt)
+                want_force = "FORCE6D_VECTOR" in save
 
                 frames = {}   # SN -> 本帧数据 dict
                 updated = False
@@ -835,7 +857,7 @@ class DataCaptureWorker(QThread):
                         # 力与滑动检测互相独立：力要力模型，slip 只要有 SLIP_STATE 类型就请求
                         use_force = (want_force and force_type is not None
                                      and bool(force_models.get(sn)))
-                        use_slip = ("slip" in save and slip_type is not None
+                        use_slip = ("SLIP_STATE" in save and slip_type is not None
                                     and sn not in slip_bad)
                         if use_force:
                             types.append(force_type)
@@ -868,38 +890,35 @@ class DataCaptureWorker(QThread):
                             slip_val = None if sv is None else int(sv)
                         frames[sn] = {
                             "ts": ts,
-                            "raw": data.get(VTSDataType.RAW_IMG),
-                            "warped": data.get(VTSDataType.WARPED_IMG),
-                            "diff": data.get(VTSDataType.DIFF_IMG),
-                            "marker_img": data.get(VTSDataType.MARKER_IMG),
-                            "depth": data.get(VTSDataType.DEPTH_MAP),
-                            "marker": data.get(VTSDataType.MARKER_CURRENT_VECTOR),
-                            "force": (_force6d_vector(data.get(force_type))
-                                      if use_force else None),
-                            "slip": slip_val,
+                            "CALIBRATE_IMG": data.get(VTSDataType.CALIBRATE_IMG),
+                            "RAW_IMG": data.get(VTSDataType.RAW_IMG),
+                            "WARPED_IMG": data.get(VTSDataType.WARPED_IMG),
+                            "DIFF_IMG": data.get(VTSDataType.DIFF_IMG),
+                            "MARKER_IMG": data.get(VTSDataType.MARKER_IMG),
+                            "DEPTH_MAP": data.get(VTSDataType.DEPTH_MAP),
+                            "MARKER_ORIGIN_VECTOR": data.get(VTSDataType.MARKER_ORIGIN_VECTOR),
+                            "MARKER_CURRENT_VECTOR": data.get(VTSDataType.MARKER_CURRENT_VECTOR),
+                            "MARKER_OFFSET_VECTOR": data.get(VTSDataType.MARKER_OFFSET_VECTOR),
+                            "XYZ_VECTOR": data.get(VTSDataType.XYZ_VECTOR),
+                            "FORCE6D_VECTOR": (_force6d_vector(data.get(force_type))
+                                               if use_force else None),
+                            "SLIP_STATE": slip_val,
                         }
                         self._last_frames[sn] = frames[sn]
                         updated = True
-                        # 静态基线捕获：出流首帧（或重标定后首帧）
+                        # 出流首帧（或重标定后首帧）：只留预览需要的静态图与深度基准
                         st = statics.setdefault(sn, {})
-                        if "bg" not in st:
-                            img = frames[sn]["warped"]
+                        if "calibrate" not in st:
+                            img = frames[sn]["CALIBRATE_IMG"]
                             if img is None:
-                                img = frames[sn]["raw"]
+                                img = frames[sn]["WARPED_IMG"]
+                            if img is None:
+                                img = frames[sn]["RAW_IMG"]
                             if img is not None:
-                                st["bg"] = np.asarray(img).copy()
-                        if "depth_base" not in st and frames[sn]["depth"] is not None:
-                            st["depth_base"] = np.asarray(frames[sn]["depth"], np.float32).copy()
-                            d = st["depth_base"]
-                            self.status.emit(tr(
-                                "cap_baseline", sn=sn,
-                                min=f"{np.nanmin(d):.4f}",
-                                max=f"{np.nanmax(d):.4f}",
-                                mean=f"{np.nanmean(d):.4f}"))
-                        if "marker_base" not in st:
-                            org = data.get(VTSDataType.MARKER_ORIGIN_VECTOR)
-                            if org is not None:
-                                st["marker_base"] = np.asarray(org, np.float32).copy()
+                                st["calibrate"] = np.asarray(img).copy()
+                        # 深度基准仅用于预览相对形变着色，不再落盘
+                        if "depth_base" not in st and frames[sn]["DEPTH_MAP"] is not None:
+                            st["depth_base"] = np.asarray(frames[sn]["DEPTH_MAP"], np.float32).copy()
                     except VTSError as e:
                         self.status.emit(tr("cap_read_err", sn=sn, e=e))
 
@@ -928,12 +947,7 @@ class DataCaptureWorker(QThread):
                 if rec is not None:
                     idx = rec["next_frame"]
                     for sn, r in rec["recorders"].items():
-                        f = frames.get(sn) or {}
-                        r.enqueue({"idx": idx, "warped": f.get("warped"),
-                                   "diff": f.get("diff"), "raw": f.get("raw"),
-                                   "depth": f.get("depth"),
-                                   "marker": f.get("marker"), "force": f.get("force"),
-                                   "slip": f.get("slip")})
+                        r.enqueue(dict(frames.get(sn) or {}, idx=idx))
                     wall = datetime.now()
                     csv.writer(rec["index_f"]).writerow(
                         [idx, wall.strftime("%Y-%m-%dT%H:%M:%S.%f")]
@@ -952,9 +966,9 @@ class DataCaptureWorker(QThread):
                                                NOISE_FLOOR, DEPTH_VMAX)
                         if tile is not None:
                             tiles[sn] = tile
-                        fv = f.get("force")
+                        fv = f.get("FORCE6D_VECTOR")
                         stats[sn] = {
-                            "slip": f.get("slip"),
+                            "SLIP_STATE": f.get("SLIP_STATE"),
                             "fabs": (float(np.linalg.norm(fv[:3]))
                                      if fv is not None and not np.isnan(fv[0]) else None),
                         }
@@ -1004,14 +1018,15 @@ class DataCaptureWorker(QThread):
         主画面 warped 拿不到时退回 raw；深度面板画相对首帧基线的形变，
         |形变| < noise_floor 视为噪声。
         """
-        primary = f.get("warped")
-        primary = _raw_to_bgr(primary) if primary is not None else _raw_to_bgr(f.get("raw"))
+        primary = f.get("WARPED_IMG")
+        primary = (_raw_to_bgr(primary) if primary is not None
+                   else _raw_to_bgr(f.get("RAW_IMG")))
         if primary is None:
             return None
         h, w = primary.shape[:2]
         parts = [primary]
         # diff / marker 面板：SDK 直接给的整幅图；尺寸与主画面不一致时先对齐再并排
-        for img in (f.get("diff"), f.get("marker_img")):
+        for img in (f.get("DIFF_IMG"), f.get("MARKER_IMG")):
             bgr = _raw_to_bgr(img) if img is not None else None
             if bgr is None:
                 continue
@@ -1019,7 +1034,7 @@ class DataCaptureWorker(QThread):
                 bgr = cv2.resize(bgr, (w, h))
             parts.append(bgr)
         # 深度面板：相对基线的形变伪彩
-        d = f.get("depth")
+        d = f.get("DEPTH_MAP")
         if d is not None:
             rel = np.asarray(d, np.float32)
             base = st.get("depth_base")
@@ -1053,28 +1068,21 @@ class DataCaptureWorker(QThread):
         recorders = {}
         for sn in sn_list:
             ssave = set(save)
+            ssave.discard("CALIBRATE_IMG")    # 已作为根目录 calibrate.png 保存，不建子目录
             if not force_models.get(sn):
-                ssave.discard("force")       # 无力模型：该台不落地 force
+                ssave.discard("FORCE6D_VECTOR")   # 无力模型：该台不落地 6 维力
             if sn in slip_bad:
-                ssave.discard("slip")        # 该台 SLIP_STATE 请求不通：不落地 slip
-            if not ssave:
-                continue
+                ssave.discard("SLIP_STATE")      # 该台 SLIP_STATE 请求不通：不落地 slip
             recorders[sn] = SegmentRecorder(episode_dir, sn, ssave, fps_est)
-        if not recorders:
-            self.status.emit(tr("start_no_type_msg"))
-            return None
 
         # 静态小文件：随对应类型自动保存（出流首帧捕获，重标定后重建）
         for sn in sn_list:
             st = statics.get(sn) or {}
             d = os.path.join(episode_dir, sn)
             os.makedirs(d, exist_ok=True)
-            if "warped" in save and st.get("bg") is not None:
-                cv2.imwrite(os.path.join(d, "bg.png"), st["bg"])
-            if "depth" in save and st.get("depth_base") is not None:
-                np.save(os.path.join(d, "depth_baseline.npy"), st["depth_base"])
-            if "marker" in save and st.get("marker_base") is not None:
-                np.save(os.path.join(d, "marker_baseline.npy"), st["marker_base"])
+            if ({"CALIBRATE_IMG", "WARPED_IMG"} & save
+                    and st.get("calibrate") is not None):
+                cv2.imwrite(os.path.join(d, "calibrate.png"), st["calibrate"])
 
         index_f = open(os.path.join(episode_dir, "frames_index.csv"), "w", newline="")
         csv.writer(index_f).writerow(
@@ -1119,23 +1127,6 @@ class DataCaptureWorker(QThread):
             },
             "sensors": sensors_meta,
             "segments": {sn: r.manifest() for sn, r in rec["recorders"].items()},
-            "static_files": {
-                "bg": "bg.png — 出流首帧 warped（勾 warped 时）",
-                "depth_baseline": "depth_baseline.npy (H,W) float32 — 出流首帧 depth_map（勾 depth 时）",
-                "marker_baseline": "marker_baseline.npy (N,M,2) float32 — marker 初始位置（勾 marker 时）",
-            },
-            "alignment": (
-                "段内索引 + 段起始帧 == frames_index.csv 的 frame 列 == 视频段内帧号；"
-                "某传感器某帧缺失时 depth/marker/force 为 NaN、slip 为 -1、视频重复上一帧"
-            ),
-            "timestamps": "frames_index.csv: frame, wall_time（电脑时间）, <sn>_ms（设备毫秒时间戳）",
-            "slip_state": SLIP_STATE_DOC,
-            "dtypes": {
-                "depth": "float32 (T,H,W) 原始 depth_map（未减基线）",
-                "marker_current": "float32 (T,N,M,2) 去畸变图 marker 像素坐标；位移 = current - marker_baseline",
-                "force": "float32 (T,6) [Fx,Fy,Fz,Tx,Ty,Tz]，量纲由力模型 normalization_params.json 决定",
-                "slip": "int8 (T,)，见 slip_state",
-            },
         }
         try:
             with open(os.path.join(rec["episode_dir"], "meta.json"),
@@ -1164,7 +1155,7 @@ class DataCaptureWorker(QThread):
 class FingerAssignWidget(QWidget):
     """左右手各 5 指 ↔ SN 下拉框组（全局互斥），配置持久化到 config/sensor_fingers.json。
 
-    左右手两组并排，各占一半宽度，方便横向铺满控制栏。
+    左右手两组上下排列，各占一行，避免横向挤压手指下拉框。
     """
 
     def __init__(self):
@@ -1176,7 +1167,7 @@ class FingerAssignWidget(QWidget):
         self._hand_box = {}    # hand -> QGroupBox（语言切换时刷新标题）
         self._finger_lbl = {}  # hand -> finger -> QLabel（语言切换时刷新文字）
 
-        lay = QHBoxLayout(self)
+        lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
         for hand in HANDS:
@@ -1196,7 +1187,7 @@ class FingerAssignWidget(QWidget):
                 grid.addWidget(combo, j, 1)
                 self._combo[hand][finger] = combo
                 self._finger_lbl[hand][finger] = lbl
-            lay.addWidget(group, 1)
+            lay.addWidget(group)
             self._hand_groups.append(group)
             self._hand_box[hand] = group
 

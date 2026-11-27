@@ -391,3 +391,22 @@ QPushButton#BackBtn:hover {
     font-size: 12px;
     font-weight: 500;
 }
+
+QPushButton#HelpBtn {
+    background-color: transparent;
+    border: 1px solid #334155;
+    border-radius: 12px;
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 0;
+    min-width: 22px;
+    min-height: 22px;
+    max-width: 22px;
+    max-height: 22px;
+}
+QPushButton#HelpBtn:hover {
+    background-color: #121a2b;
+    border-color: #22d3ee;
+    color: #e2e8f0;
+}

@@ -11,13 +11,12 @@ from pyvitaisdk import VTSDataType
 
 _MONO_FONT = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
 
-# 曲线配色：霓虹感但不过度刺眼
-_FX_COLOR = "#f87171"
-_FY_COLOR = "#34d399"
-_FZ_COLOR = "#38bdf8"
-_FX_REF = "#7f1d1d"
-_FY_REF = "#065f46"
-_FZ_REF = "#0c4a6e"
+# 曲线配色：霓虹感但不过度刺眼（表头复选框与数值共用同一套颜色）
+FX_COLOR = "#f87171"
+FY_COLOR = "#34d399"
+FZ_COLOR = "#38bdf8"
+FORCE_COLORS = {"fx": FX_COLOR, "fy": FY_COLOR, "fz": FZ_COLOR}
+_REF_COLOR = "#334155"
 _PLOT_BG = "#070b14"
 _AXIS_COLOR = "#475569"
 _TICK_COLOR = "#334155"
@@ -25,37 +24,52 @@ _LABEL_MUTED = "#64748b"
 
 
 class ForcePlots(QWidget):
+    """三轴力共用一张折线图，数值在右侧按 Fx / Fy / Fz 竖向排列。"""
+
+    _KEYS = ("fx", "fy", "fz")
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._setup_ui()
         self._buffer = deque(maxlen=300)  # 可见帧：30Hz 下约 10 秒波形历史
+        self._visible = {key: True for key in self._KEYS}
+        self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        layout.setSpacing(4)
 
         pg.setConfigOptions(antialias=True)
 
-        self.fx_plot = self._new_plot()
-        self.fx_curve = self.fx_plot.plot(pen=pg.mkPen(_FX_COLOR, width=2))
-        self.fx_axis = self.fx_plot.getPlotItem().getAxis("left")
-        self.fx_refs = self._new_ref_lines(self.fx_plot, _FX_REF)
-        self.fx_value = self._new_value_label(_FX_COLOR)
-        self.fy_plot = self._new_plot()
-        self.fy_curve = self.fy_plot.plot(pen=pg.mkPen(_FY_COLOR, width=2))
-        self.fy_axis = self.fy_plot.getPlotItem().getAxis("left")
-        self.fy_refs = self._new_ref_lines(self.fy_plot, _FY_REF)
-        self.fy_value = self._new_value_label(_FY_COLOR)
-        self.fz_plot = self._new_plot()
-        self.fz_curve = self.fz_plot.plot(pen=pg.mkPen(_FZ_COLOR, width=2))
-        self.fz_axis = self.fz_plot.getPlotItem().getAxis("left")
-        self.fz_refs = self._new_ref_lines(self.fz_plot, _FZ_REF)
-        self.fz_value = self._new_value_label(_FZ_COLOR)
+        self.plot = self._new_plot()
+        self.axis = self.plot.getPlotItem().getAxis("left")
+        self.refs = self._new_ref_lines(self.plot)
+        self.curves = {
+            key: self.plot.plot(pen=pg.mkPen(FORCE_COLORS[key], width=2))
+            for key in self._KEYS
+        }
+        # 兼容旧代码中的曲线属性名
+        self.fx_curve, self.fy_curve, self.fz_curve = (self.curves[k] for k in self._KEYS)
 
-        layout.addWidget(self._labeled_row("Fx", self.fx_plot, self.fx_value), 1)
-        layout.addWidget(self._labeled_row("Fy", self.fy_plot, self.fy_value), 1)
-        layout.addWidget(self._labeled_row("Fz", self.fz_plot, self.fz_value), 1)
+        self.fx_value = self._new_value_label(FX_COLOR)
+        self.fy_value = self._new_value_label(FY_COLOR)
+        self.fz_value = self._new_value_label(FZ_COLOR)
+
+        # 数值保持原来的竖向位置：分别占据上/中/下三段，右对齐
+        value_col = QWidget()
+        value_l = QVBoxLayout(value_col)
+        value_l.setContentsMargins(0, 0, 0, 0)
+        value_l.setSpacing(2)
+        for lab in (self.fx_value, self.fy_value, self.fz_value):
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.addStretch(1)
+            rl.addWidget(lab)
+            value_l.addWidget(row, 1)
+
+        layout.addWidget(self.plot, 1)
+        layout.addWidget(value_col)
 
     def _new_plot(self):
         p = pg.PlotWidget()
@@ -76,13 +90,13 @@ class ForcePlots(QWidget):
         y_axis.setTickPen(pg.mkPen(_TICK_COLOR))
         return p
 
-    def _new_ref_lines(self, plot, light_color):
-        """三条数值参考线（-峰值 / 0 / +峰值），用各轴颜色的浅色版本，位置随峰值更新。"""
+    def _new_ref_lines(self, plot):
+        """共享纵轴的三条参考线（-峰值 / 0 / +峰值），位置随峰值更新。"""
         refs = []
         for _ in range(3):
             ln = pg.InfiniteLine(
                 angle=0,
-                pen=pg.mkPen(light_color, width=1, style=Qt.PenStyle.DotLine),
+                pen=pg.mkPen(_REF_COLOR, width=1, style=Qt.PenStyle.DotLine),
             )
             plot.addItem(ln)
             refs.append(ln)
@@ -96,62 +110,57 @@ class ForcePlots(QWidget):
         lab.setStyleSheet(f"color: {color};")
         return lab
 
-    def _labeled_row(self, name, plot, value_label):
-        w = QWidget()
-        l = QHBoxLayout(w)
-        l.setContentsMargins(0, 0, 0, 0)
-        l.setSpacing(4)
-        lab = QLabel(name)
-        lab.setFixedWidth(20)
-        lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lab.setStyleSheet(
-            f"font-weight: 700; font-size: 12px; color: {_LABEL_MUTED};"
-            f"font-family: {_MONO_FONT};"
-        )
-        l.addWidget(lab)
-        l.addWidget(plot, 1)
-        l.addWidget(value_label)
-        return w
+    def set_visible_axes(self, keys):
+        """只渲染选中的力曲线；数值标签始终竖向显示且颜色不变。"""
+        selected = {str(k).lower() for k in keys}
+        for key in self._KEYS:
+            visible = key in selected
+            self._visible[key] = visible
+            self.curves[key].setVisible(visible)
+        self._refresh_y_scale()
 
     def update_data(self, force6d):
         if force6d is None:
             return
-        # print("FORCE6D_VECTOR", force6d)
         self._buffer.append(force6d)
         if len(self._buffer) == 0:
             return
 
         x = list(range(len(self._buffer)))
         arr = np.array(self._buffer)
-        self.fx_curve.setData(x, arr[:, 0])
-        self.fy_curve.setData(x, arr[:, 1])
-        self.fz_curve.setData(x, arr[:, 2])
+        for i, key in enumerate(self._KEYS):
+            self.curves[key].setData(x, arr[:, i])
 
         # 右侧固定数值
         self.fx_value.setText(f"{arr[-1, 0]:.3f}")
         self.fy_value.setText(f"{arr[-1, 1]:.3f}")
         self.fz_value.setText(f"{arr[-1, 2]:.3f}")
 
-        # 纵坐标：峰值维持到出框——以可见帧内最大绝对值为上下界，0 居中不变
-        abs_arr = np.abs(arr)
-        self._apply_y_scale(self.fx_plot, self.fx_axis, self.fx_refs, float(abs_arr[:, 0].max()))
-        self._apply_y_scale(self.fy_plot, self.fy_axis, self.fy_refs, float(abs_arr[:, 1].max()))
-        self._apply_y_scale(self.fz_plot, self.fz_axis, self.fz_refs, float(abs_arr[:, 2].max()))
+        # 共享纵轴：以选中曲线的可见帧最大绝对值为上下界，0 居中不变
+        self._refresh_y_scale()
 
-    def _apply_y_scale(self, plot, axis, refs, v):
+    def _refresh_y_scale(self):
+        if not self._buffer:
+            return
+        abs_arr = np.abs(np.array(self._buffer))
+        cols = [i for i, key in enumerate(self._KEYS) if self._visible[key]]
+        v = float(abs_arr[:, cols].max()) if cols else 0.01
+        self._apply_y_scale(v)
+
+    def _apply_y_scale(self, v):
         v = max(v, 0.01)   # 防止零范围
         margin = v * 0.2   # 上下留白，避免刻度标签贴边被裁
-        plot.setYRange(-v - margin, v + margin, padding=0)
+        self.plot.setYRange(-v - margin, v + margin, padding=0)
         ticks = [
             (-v, self._fmt(-v)),
             (0.0, "0"),
             (v, self._fmt(v)),
         ]
-        axis.setTicks([ticks, []])
+        self.axis.setTicks([ticks, []])
         # 数值参考线对齐到当前刻度值
-        refs[0].setPos(-v)
-        refs[1].setPos(0.0)
-        refs[2].setPos(v)
+        self.refs[0].setPos(-v)
+        self.refs[1].setPos(0.0)
+        self.refs[2].setPos(v)
 
     def _fmt(self, v):
         av = abs(v)
@@ -163,18 +172,13 @@ class ForcePlots(QWidget):
 
     def reset(self):
         self._buffer.clear()
-        x = []
-        y = []
-        self.fx_curve.setData(x, y)
-        self.fy_curve.setData(x, y)
-        self.fz_curve.setData(x, y)
+        for curve in self.curves.values():
+            curve.setData([], [])
         for lab in (self.fx_value, self.fy_value, self.fz_value):
             lab.setText("--")
-        for axis in (self.fx_axis, self.fy_axis, self.fz_axis):
-            axis.setTicks([[], []])
-        for refs in (self.fx_refs, self.fy_refs, self.fz_refs):
-            for ln in refs:
-                ln.setPos(0.0)
+        self.axis.setTicks([[], []])
+        for ln in self.refs:
+            ln.setPos(0.0)
 
 
 class DataPanel(QWidget):
