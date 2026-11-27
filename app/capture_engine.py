@@ -15,9 +15,11 @@ import json
 import os
 import queue
 import shutil
+import sys
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -32,15 +34,61 @@ from app.sdk import VTSDataType, VTSDeviceFinder, VTSensor, VTSError
 # --------------------------------------------------------------------------- #
 # 路径与常量
 # --------------------------------------------------------------------------- #
-# 录制数据与手指配置仍放在 app/capture_client/ 下（本模块原先所在目录），
-# 模块搬到 app/ 后位置不变，已有 episode 与 sensor_fingers.json 继续可用。
-DATA_AE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_client")
+# 运行期可写数据不能放在 __file__ 下：PyInstaller onefile 会把模块解包到
+# _MEIxxxx 临时目录，退出即删除，录制数据会“保存后立即消失”。
+# 源码运行仍沿用 app/capture_client/；打包版优先放 exe 同级目录，
+# 不可写时（如装在 Program Files）回退到当前用户的应用数据目录。
+DATA_ENV = "VITAI_DATA_DIR"
+
+
+def _is_writable(path: str) -> bool:
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".vitai_write_test")
+        with open(probe, "w"):
+            pass
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def _user_data_root() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return base / "ViTaiViewer"
+
+
+def _resolve_data_ae() -> str:
+    override = (os.environ.get(DATA_ENV) or "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent / "capture_client"
+        if _is_writable(str(exe_dir)):
+            return str(exe_dir)
+        return str(_user_data_root() / "capture_client")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_client")
+
+
+DATA_AE = _resolve_data_ae()
 DATA_DIR = os.path.join(DATA_AE, "data")
 CONFIG_DIR = os.path.join(DATA_AE, "config")     # 配置文件目录（capture_client/config/）
 
+# 打包时 sensor_fingers.json 作为“默认模板”只读打进包里；用户实际读写的是上面的
+# CONFIG_DIR。首次运行若外部配置不存在，则读取包内默认值，后续修改不再被覆盖。
+def _default_config_path() -> Path:
+    if getattr(sys, "frozen", False):
+        bundle = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        return bundle / "app" / "capture_client" / "config" / "sensor_fingers.json"
+    return Path(__file__).resolve().parent / "capture_client" / "config" / "sensor_fingers.json"
+
+
 # 手指 ↔ SN 标定：固定左右手两组，每手 5 指；下拉框全局唯一。
-# 配置保存到 capture_client/config/sensor_fingers.json（独立配置文件，不与其他程序共享；
-# 路径相对 app/ 计算，程序部署到任意目录都能正常读写）。
 HANDS = ["right", "left"]
 FINGERS = ["thumb", "index", "middle", "ring", "pinky"]
 CAPTURE_CONFIG_PATH = os.path.join(CONFIG_DIR, "sensor_fingers.json")
@@ -1209,9 +1257,12 @@ class FingerAssignWidget(QWidget):
     # -- 配置持久化 --
     def _load_config(self):
         cfg = {}
-        if os.path.exists(CAPTURE_CONFIG_PATH):
+        path = CAPTURE_CONFIG_PATH
+        if not os.path.exists(path):
+            path = str(_default_config_path())   # 打包版首次运行读取包内默认模板
+        if os.path.exists(path):
             try:
-                with open(CAPTURE_CONFIG_PATH, "r", encoding="utf-8") as f:
+                with open(path, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
             except Exception:  # noqa: BLE001
                 cfg = {}

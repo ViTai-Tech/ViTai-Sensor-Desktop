@@ -242,6 +242,7 @@ class HomePage(QWidget):
             self._start_scan()
 
     def _on_devices(self, sns):
+        # print(f"sns: {sns}")
         # 扫描结果与「正在出流被独占」的 SN 取并集，避免误报未检测到
         all_sns = set(sns or ())
         if self._live_sns_provider is not None:

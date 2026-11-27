@@ -770,7 +770,7 @@ class Depth3DWidget(QLabel):
         self._timer = QTimer(self)
         self._timer.setInterval(self.RENDER_INTERVAL_MS)
         self._timer.timeout.connect(self._on_tick)
-        self._timer.start()
+        # self._timer.start()
 
     # ----------------------------------------------------------- 尺寸策略
     def sizeHint(self):
@@ -1197,13 +1197,14 @@ class Depth3DWidget(QLabel):
 
 # --------------------------------------------------------------------- 2D/3D 容器
 class DepthViewWidget(QStackedWidget):
-    """深度图视图容器：默认显示 2D 深度色图，可一键切换为 3D 高程曲面。
+    """深度图视图容器：当前仅渲染 2D 深度色图（3D 暂禁用，代码先留着）。
 
     - 对外接口与单列控件对齐（``set_depth`` / ``set_loading`` /
       ``set_orientation_fix`` / ``release_resources``），上层无需感知内部是
       2D 还是 3D；
     - 2D 用 ``ImageLabel`` 渲染（与 ``ImageViewer`` 的深度图风格一致），3D 用
-      ``Depth3DWidget`` 离屏渲染；两路数据都更新，切换模式时不会丢帧；
+      ``Depth3DWidget`` 离屏渲染；3D 路径的逐帧数据更新已注释掉，不再产生
+      降采样 / 归一化 / 指纹计算等开销；
     - 默认 2D，``Depth3DWidget`` 只在被切到（``isVisible``）时才真正开始离屏
       渲染，因此默认状态下不会创建 / 占用 GL 资源。
     """
@@ -1239,13 +1240,15 @@ class DepthViewWidget(QStackedWidget):
         self.view_3d.set_orientation_fix(bool(enabled))
 
     def set_depth(self, depth) -> None:
-        """两路都更新，保证切换模式时数据已经就绪。"""
-        self.view_3d.set_depth(depth)
+        """仅更新 2D 深度色图（3D 预处理暂注释掉，代码先留着）。"""
+        # 3D 已禁用且永不显示，每帧再做降采样/归一化/指纹计算纯属浪费
+        # self.view_3d.set_depth(depth)
         self.view_2d.set_image(depth, is_depth=True)
 
     def set_loading(self, loading: bool) -> None:
         self.view_2d.set_loading(loading)
-        self.view_3d.set_loading(loading)
+        # 3D 不可见时 set_loading(False) 仍会每帧 clear_display()，一并注释掉
+        # self.view_3d.set_loading(loading)
 
     def release_resources(self) -> None:
         self.view_3d.release_resources()

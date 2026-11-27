@@ -2,12 +2,8 @@ import faulthandler
 import sys
 from pathlib import Path
 
-from PyQt6.QtGui import QFont
-from pathlib import Path
-
+from PyQt6.QtGui import QColor, QFont, QPalette
 from PyQt6.QtWidgets import QApplication
-
-from PyQt6.QtGui import QFont, QColor, QPalette
 
 from app.main_window import MainWindow
 
@@ -70,16 +66,33 @@ def _apply_dark_palette(app: QApplication):
     app.setPalette(palette)
 
 
+def _create_app_font() -> QFont:
+    """统一界面字体：Windows 优先微软雅黑，其他平台使用系统中文无衬线字体。"""
+    if sys.platform == "win32":
+        candidates = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "SimHei"]
+    else:
+        candidates = [
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Noto Sans CJK SC",
+            "Source Han Sans SC",
+            "WenQuanYi Micro Hei",
+            "Noto Sans",
+            "Sans Serif",
+        ]
+
+    font = QFont(candidates[0], 10)
+    font.setFamilies(candidates)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    return font
+
+
 def main():
     _enable_crash_dump()
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    if sys.platform == "win32":
-        app.setFont(QFont("Microsoft YaHei UI", 9))
+    app.setFont(_create_app_font())
     _apply_dark_palette(app)
-
-    font = QFont("Segoe UI" if sys.platform == "win32" else "Noto Sans", 10)
-    app.setFont(font)
     app.setStyleSheet(load_stylesheet())
 
     window = MainWindow()

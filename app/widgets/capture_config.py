@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QMessageBox,
     QFileDialog,
+    QSizePolicy,
 )
 from PyQt6.QtCore import pyqtSignal, Qt, QSize
 
@@ -50,6 +51,32 @@ CAPTURE_PANEL_WIDTH = 400
 def _is_gf515_fleet(sns):
     """已连接传感器是否全部为 GF515（空列表视为否）。"""
     return bool(sns) and all(s.upper().startswith(GF515_PREFIX) for s in sns)
+
+
+class _PathLabel(QLabel):
+    """保存路径标签：按面板可用宽度折行，不把长路径撑宽 ScrollArea。
+
+    QLabel 默认 sizeHint()/minimumSizeHint() 都会按整行文本计算宽度；即使开启
+    wordWrap，QFormLayout 仍会按这个宽度分配字段列，导致路径不换行并出现横向
+    滚动条。这里把水平 size policy 设为 Ignored、两个 hint 的宽度归零，让标签
+    使用布局分配到的实际宽度，由 QLabel 的 heightForWidth() 自动折行。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setWidth(0)
+        return hint
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        hint.setWidth(0)
+        return hint
 
 
 class _SelectAllCheckBox(ColorCheckBox):
@@ -190,9 +217,8 @@ class CaptureConfigWidget(QWidget):
         self.task_edit.setPlaceholderText(tr("task_placeholder"))
         self.task_edit.textChanged.connect(self._refresh_path)
         self._store_form.addRow(tr("label_folder"), self.task_edit)
-        self.path_label = QLabel("")
+        self.path_label = _PathLabel()
         self.path_label.setObjectName("panelSub")
-        self.path_label.setWordWrap(True)
         self._store_form.addRow(tr("label_path"), self.path_label)
         v.addWidget(self._store)
 
@@ -252,7 +278,7 @@ class CaptureConfigWidget(QWidget):
 
     def _refresh_path(self):
         task = _sanitize_name(self.task_edit.text(), "unnamed")
-        self.path_label.setText(os.path.join(DATA_DIR, task) + "/")
+        self.path_label.setText(os.path.join(DATA_DIR, task) + os.sep)
 
     # -- 文案刷新（语言切换回调，由 capture_engine 统一触发）--
     def retranslate(self):

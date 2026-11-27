@@ -15,8 +15,8 @@ SENSOR_CATEGORIES = [
     {
         "id": "hand",
         "title": "五指灵巧手传感器",
-        "subtitle": "GF515 系列指灵巧手传感器",
-        "prefixes": ["GF515"],
+        "subtitle": "GF515 / WTUVL 系列指灵巧手传感器",
+        "prefixes": ["GF515","WTUVL"],
         "color": "#60a5fa",
         "badge": "手",
         "image": "hand.png",

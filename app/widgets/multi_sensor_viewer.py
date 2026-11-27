@@ -9,15 +9,20 @@ from PyQt6.QtWidgets import (
     QScrollBar,
     QCheckBox,
 )
-from PyQt6.QtCore import Qt, pyqtSignal
+# pyqtSignal 仅用于 3D 切换表头，已随 3D 一起注释掉
+from PyQt6.QtCore import Qt  # , pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QFont
 
 from app.widgets.image_viewer import ImageLabel
-from app.widgets.depth_3d_view import Depth3DWidget, DepthViewWidget
-from app.widgets.point_cloud_view import PointCloudWidget
+# 3D 暂注释掉，默认只渲染 2D（代码先留着）
+# from app.widgets.depth_3d_view import Depth3DWidget
+from app.widgets.depth_3d_view import DepthViewWidget
+# 点云 3D 暂注释掉，改用 MARKER_IMG 图片渲染（代码先留着）
+# from app.widgets.point_cloud_view import PointCloudWidget
 from app.widgets.data_panel import ForcePlots, FORCE_COLORS
 from app.sdk import VTSDataType
-import numpy as np
+# 仅 3D 点云位移计算用到，已随 3D 一起注释掉
+# import numpy as np
 
 class SensorRowWidget(QFrame):
     """单个传感器的显示行：名称 + 原图(力叠加在左上角) + 深度图 + 标记点 + 折线图，全部在同一行。"""
@@ -98,11 +103,13 @@ class SensorRowWidget(QFrame):
 
        
 
-        # 标记点云 + 位移箭头
-        self.marker_view = PointCloudWidget()
-        marker_tile = self._tile("点云图", self.marker_view)
+        # 标记图：改为渲染 MARKER_IMG 图片（3D 点云暂注释掉，代码先留着）
+        # self.marker_view = PointCloudWidget()
+        # marker_tile = self._tile("点云图", self.marker_view)
+        self.marker_view = ImageLabel()
+        marker_tile = self._tile("标记图", self.marker_view)
 
-        # 深度图：默认 2D 色图，表头可点击切换为 3D 高程曲面
+        # 深度图：仅 2D 色图（3D 切换暂注释掉，代码先留着）
         self.depth_view = DepthViewWidget()
         depth_tile = self._tile("深度图", self.depth_view)
 
@@ -171,9 +178,10 @@ class SensorRowWidget(QFrame):
         for view in (self.raw_view, self.depth_view, self.marker_view):
             view.set_loading(loading)
 
-    def set_depth_mode(self, mode):
-        """切换深度图显示模式（"2d" / "3d"）。"""
-        self.depth_view.set_mode(mode)
+    # 3D 切换暂注释掉，默认只渲染 2D（代码先留着）
+    # def set_depth_mode(self, mode):
+    #     """切换深度图显示模式（"2d" / "3d"）。"""
+    #     self.depth_view.set_mode(mode)
 
     def set_force_visibility(self, visible):
         """按表头复选框状态显示/隐藏各力曲线。"""
@@ -185,29 +193,32 @@ class SensorRowWidget(QFrame):
             self.raw_view.set_image(data[VTSDataType.WARPED_IMG])
         if VTSDataType.DEPTH_MAP in data:
             self.depth_view.set_depth(data[VTSDataType.DEPTH_MAP])
-        if (
-            VTSDataType.MARKER_ORIGIN_VECTOR in data
-            and VTSDataType.XYZ_VECTOR in data
-        ):  
-
-            # delta_xyz 取点云自身的三维位移（XYZ_VECTOR - MARKER_ORIGIN_VECTOR），
-            # 这样整体箭头与点云共用同一坐标系，包含 z 轴变化并随旋转更新。
-            try:
-                from app.widgets.point_cloud_view import _to_nx3
-                _org3 = _to_nx3(data[VTSDataType.MARKER_ORIGIN_VECTOR])
-                _cur3 = _to_nx3(data[VTSDataType.XYZ_VECTOR])
-                if _org3 is not None and _cur3 is not None:
-                    _n = min(_org3.shape[0], _cur3.shape[0])
-                    delta_xyz = _cur3[:_n] - _org3[:_n]
-                else:
-                    delta_xyz = np.array(data[VTSDataType.MARKER_CURRENT_VECTOR]) - np.array(data[VTSDataType.MARKER_ORIGIN_VECTOR])
-            except Exception:
-                delta_xyz = np.array(data[VTSDataType.MARKER_CURRENT_VECTOR]) - np.array(data[VTSDataType.MARKER_ORIGIN_VECTOR])
-            self.marker_view.set_points(
-                data[VTSDataType.MARKER_ORIGIN_VECTOR],
-                data[VTSDataType.XYZ_VECTOR],
-                delta_xyz,
-            )
+        if VTSDataType.MARKER_IMG in data:
+            self.marker_view.set_image(data[VTSDataType.MARKER_IMG])
+        # 3D 点云渲染暂注释掉，改用上面的 MARKER_IMG 图片（代码先留着）
+        # if (
+        #     VTSDataType.MARKER_ORIGIN_VECTOR in data
+        #     and VTSDataType.XYZ_VECTOR in data
+        # ):
+        #
+        #     # delta_xyz 取点云自身的三维位移（XYZ_VECTOR - MARKER_ORIGIN_VECTOR），
+        #     # 这样整体箭头与点云共用同一坐标系，包含 z 轴变化并随旋转更新。
+        #     try:
+        #         from app.widgets.point_cloud_view import _to_nx3
+        #         _org3 = _to_nx3(data[VTSDataType.MARKER_ORIGIN_VECTOR])
+        #         _cur3 = _to_nx3(data[VTSDataType.XYZ_VECTOR])
+        #         if _org3 is not None and _cur3 is not None:
+        #             _n = min(_org3.shape[0], _cur3.shape[0])
+        #             delta_xyz = _cur3[:_n] - _org3[:_n]
+        #         else:
+        #             delta_xyz = np.array(data[VTSDataType.MARKER_CURRENT_VECTOR]) - np.array(data[VTSDataType.MARKER_ORIGIN_VECTOR])
+        #     except Exception:
+        #         delta_xyz = np.array(data[VTSDataType.MARKER_CURRENT_VECTOR]) - np.array(data[VTSDataType.MARKER_ORIGIN_VECTOR])
+        #     self.marker_view.set_points(
+        #         data[VTSDataType.MARKER_ORIGIN_VECTOR],
+        #         data[VTSDataType.XYZ_VECTOR],
+        #         delta_xyz,
+        #     )
         if VTSDataType.FORCE6D_VECTOR in data:
             f = data[VTSDataType.FORCE6D_VECTOR]
             if f is not None and len(f) >= 6:
@@ -245,19 +256,20 @@ def _chunk(seq, n):
     return [seq[i:i + n] for i in range(0, len(seq), n)]
 
 
-class _ClickableHeaderCell(QLabel):
-    """可点击的表头单元格（用于深度图 2D/3D 切换）。"""
-
-    clicked = pyqtSignal()
-
-    def __init__(self, text, parent=None):
-        super().__init__(text, parent)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setProperty("clickable", True)
-
-    def mousePressEvent(self, event):
-        self.clicked.emit()
-        super().mousePressEvent(event)
+# 3D 切换表头暂注释掉，默认只渲染 2D（代码先留着）
+# class _ClickableHeaderCell(QLabel):
+#     """可点击的表头单元格（用于深度图 2D/3D 切换）。"""
+#
+#     clicked = pyqtSignal()
+#
+#     def __init__(self, text, parent=None):
+#         super().__init__(text, parent)
+#         self.setCursor(Qt.CursorShape.PointingHandCursor)
+#         self.setProperty("clickable", True)
+#
+#     def mousePressEvent(self, event):
+#         self.clicked.emit()
+#         super().mousePressEvent(event)
 
 
 class MultiSensorViewer(QWidget):
@@ -273,8 +285,9 @@ class MultiSensorViewer(QWidget):
         )
         self._rows = {}   # sn -> SensorRowWidget
         self._sns = []    # 当前传感器序列号（有序，用于分页）
-        self._depth_3d = False  # 深度图显示模式：False=2D（默认），True=3D
-        self._depth_header = None  # 深度图表头单元格（可点击切换）
+        # 3D 切换暂注释掉，默认只渲染 2D（代码先留着）
+        # self._depth_3d = False  # 深度图显示模式：False=2D（默认），True=3D
+        # self._depth_header = None  # 深度图表头单元格（可点击切换）
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -303,7 +316,7 @@ class MultiSensorViewer(QWidget):
     def _build_header(self):
         """表头：列宽与下方 SensorRowWidget 的列保持一致。
 
-        深度图表头为可点击单元格，点击在 2D / 3D 之间切换（默认 2D）。
+        深度图固定显示 2D（3D 切换已注释掉）。
         """
         header = QFrame()
         header.setObjectName("TableHeader")
@@ -328,12 +341,16 @@ class MultiSensorViewer(QWidget):
             lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
             h.addWidget(lab, stretch)
 
-        # 深度图表头：可点击切换 2D / 3D
-        self._depth_header = _ClickableHeaderCell("深度图 2D")
-        self._depth_header.setObjectName("TableHeaderCell")
-        self._depth_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._depth_header.clicked.connect(self._toggle_depth_mode)
-        h.addWidget(self._depth_header, 3)
+        # 深度图表头：仅 2D（3D 切换暂注释掉，代码先留着）
+        # self._depth_header = _ClickableHeaderCell("深度图 2D")
+        # self._depth_header.setObjectName("TableHeaderCell")
+        # self._depth_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # self._depth_header.clicked.connect(self._toggle_depth_mode)
+        # h.addWidget(self._depth_header, 3)
+        depth_header = QLabel("深度图 2D")
+        depth_header.setObjectName("TableHeaderCell")
+        depth_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        h.addWidget(depth_header, 3)
 
         # 最后一列：力，复选框控制各曲线显示，文字/勾选框颜色与数值一致
         force_header = QWidget()
@@ -367,26 +384,28 @@ class MultiSensorViewer(QWidget):
         fh.addLayout(checks_l)
         h.addWidget(force_header, 4)
 
-        self._sync_depth_header()
+        # 3D 切换暂注释掉，无需同步表头状态
+        # self._sync_depth_header()
         return header
 
-    def _toggle_depth_mode(self):
-        """切换所有深度图（含后续新增行）的 2D / 3D 显示模式。"""
-        self._depth_3d = not self._depth_3d
-        mode = "3d" if self._depth_3d else "2d"
-        self._sync_depth_header()
-        for row in self._rows.values():
-            row.set_depth_mode(mode)
-
-    def _sync_depth_header(self):
-        """同步深度图表头文案与高亮（反映当前 2D/3D 状态）。"""
-        if self._depth_header is None:
-            return
-        self._depth_header.setText("深度图 3D" if self._depth_3d else "深度图 2D")
-        self._depth_header.setProperty("active", self._depth_3d)
-        # 触发样式刷新
-        self._depth_header.style().unpolish(self._depth_header)
-        self._depth_header.style().polish(self._depth_header)
+    # 3D 切换暂注释掉，默认只渲染 2D（代码先留着）
+    # def _toggle_depth_mode(self):
+    #     """切换所有深度图（含后续新增行）的 2D / 3D 显示模式。"""
+    #     self._depth_3d = not self._depth_3d
+    #     mode = "3d" if self._depth_3d else "2d"
+    #     self._sync_depth_header()
+    #     for row in self._rows.values():
+    #         row.set_depth_mode(mode)
+    #
+    # def _sync_depth_header(self):
+    #     """同步深度图表头文案与高亮（反映当前 2D/3D 状态）。"""
+    #     if self._depth_header is None:
+    #         return
+    #     self._depth_header.setText("深度图 3D" if self._depth_3d else "深度图 2D")
+    #     self._depth_header.setProperty("active", self._depth_3d)
+    #     # 触发样式刷新
+    #     self._depth_header.style().unpolish(self._depth_header)
+    #     self._depth_header.style().polish(self._depth_header)
 
     def _apply_force_visibility(self):
         """表头复选框状态同步到所有行（含当前显示与后续新建的行）。"""
@@ -448,10 +467,10 @@ class MultiSensorViewer(QWidget):
         self._scroll.setVisible(n > 1)
         self._scroll.setValue(0)
 
-        # 新建的行需继承当前深度图 2D/3D 显示模式与力曲线显隐状态
-        mode = "3d" if self._depth_3d else "2d"
-        for row in self._rows.values():
-            row.set_depth_mode(mode)
+        # 新建的行需继承力曲线显隐状态（深度图 2D/3D 切换暂注释掉）
+        # mode = "3d" if self._depth_3d else "2d"
+        # for row in self._rows.values():
+        #     row.set_depth_mode(mode)
         self._apply_force_visibility()
 
     def update_data(self, sn, data):

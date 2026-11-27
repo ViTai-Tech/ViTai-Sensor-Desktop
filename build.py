@@ -251,7 +251,9 @@ def get_app_data_files():
 
     Do NOT add app/capture_client/data/ here: it contains runtime recordings
     (several GB of .npy/.mp4) and would blow past PyInstaller's 4 GB archive
-    limit. Only small static resources needed by the UI are bundled.
+    limit. app/capture_client/config/sensor_fingers.json is only bundled as a
+    read-only default template; runtime config/data are written outside the
+    PyInstaller temp dir (see app.capture_engine).
     """
     assets = [
         "app/styles.qss",
