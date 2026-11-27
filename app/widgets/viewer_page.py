@@ -31,7 +31,7 @@ from PyQt6.QtWidgets import (
 
 from app.sensor_worker import SensorWorker
 from app.sensor_categories import get_category
-from pyvitaisdk import VTSDataType
+from app.sdk import VTSDataType
 
 from app.widgets.device_panel import DevicePanel
 from app.widgets.multi_sensor_viewer import MultiSensorViewer

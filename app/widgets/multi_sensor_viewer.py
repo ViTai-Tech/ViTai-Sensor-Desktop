@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QScrollBar,
     QCheckBox,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QFont
 
 from app.widgets.image_viewer import ImageLabel

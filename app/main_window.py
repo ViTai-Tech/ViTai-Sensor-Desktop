@@ -8,10 +8,8 @@ from PyQt6.QtWidgets import (
 )
 
 from app.build_info import APP_VERSION, GIT_BRANCH, SDK_WHEEL
-from app.widgets.device_panel import DevicePanel
-from app.widgets.multi_sensor_viewer import MultiSensorViewer
-from app.sensor_worker import SensorWorker
-from pyvitaisdk import VTSDataType
+from app.widgets.home_page import HomePage
+from app.widgets.viewer_page import ViewerPage
 
 
 class MainWindow(QMainWindow):
@@ -20,7 +18,7 @@ class MainWindow(QMainWindow):
 
         # 原生系统窗口标题
         self.setWindowTitle(
-            f"视触觉传感器查看器 | Version: {APP_VERSION}"
+            f"ViTai 视触觉传感器查看器 | Version: {APP_VERSION}"
         )
 
         self.setMinimumSize(1100, 700)
@@ -43,157 +41,14 @@ class MainWindow(QMainWindow):
         # =========================================================
         # 内容区：首页 + 各类别查看器页（用 QStackedWidget 切换）
         # =========================================================
-        self.build_info_bar = QWidget()
-        self.build_info_bar.setFixedHeight(36)
+        self.stack = QStackedWidget()
+        root.addWidget(self.stack, 1)
 
-        build_info_layout = QGridLayout(self.build_info_bar)
-        build_info_layout.setContentsMargins(12, 0, 12, 0)
-        build_info_layout.setHorizontalSpacing(8)
-        build_info_layout.setVerticalSpacing(0)
-
-        # 左侧：应用版本
-        self.version_label = QLabel(
-            f"Version: {APP_VERSION}"
-        )
-        self.version_label.setAlignment(
-            Qt.AlignmentFlag.AlignLeft
-            | Qt.AlignmentFlag.AlignVCenter
-        )
-
-        # Tooltip 中保留完整构建来源信息，方便调试。
-        self.version_label.setToolTip(
-            f"Version: {APP_VERSION}\n"
-            f"Git branch: {GIT_BRANCH}"
-        )
-
-        # 中间：应用标题
-        self.title_label = QLabel(
-            "ViTai 视触觉传感器查看器"
-        )
-        self.title_label.setAlignment(
-            Qt.AlignmentFlag.AlignCenter
-        )
-
-        # 右侧：SDK wheel
-        self.sdk_wheel_label = QLabel(
-            SDK_WHEEL
-        )
-        self.sdk_wheel_label.setAlignment(
-            Qt.AlignmentFlag.AlignRight
-            | Qt.AlignmentFlag.AlignVCenter
-        )
-        self.sdk_wheel_label.setToolTip(
-            f"SDK wheel: {SDK_WHEEL}"
-        )
-
-        # 三列布局
-        build_info_layout.addWidget(
-            self.version_label,
-            0,
-            0,
-        )
-
-        build_info_layout.addWidget(
-            self.title_label,
-            0,
-            1,
-        )
-
-        build_info_layout.addWidget(
-            self.sdk_wheel_label,
-            0,
-            2,
-        )
-
-        # 三列等宽。
-        #
-        # 即使 SDK_WHEEL 比 Version 文本长很多，
-        # 中间标题仍然保持在窗口的几何中心。
-        build_info_layout.setColumnStretch(0, 1)
-        build_info_layout.setColumnStretch(1, 1)
-        build_info_layout.setColumnStretch(2, 1)
-
-        # 构建信息栏整体样式
-        self.build_info_bar.setStyleSheet(
-            """
-            QWidget {
-                background-color: #f5f5f5;
-                border-bottom: 1px solid #cccccc;
-            }
-
-            QLabel {
-                border: none;
-                background: transparent;
-            }
-            """
-        )
-
-        # 左侧版本号样式
-        self.version_label.setStyleSheet(
-            """
-            QLabel {
-                font-size: 12px;
-                color: #666666;
-                border: none;
-                background: transparent;
-            }
-            """
-        )
-
-        # 中间标题样式
-        self.title_label.setStyleSheet(
-            """
-            QLabel {
-                font-size: 15px;
-                font-weight: bold;
-                color: #222222;
-                border: none;
-                background: transparent;
-            }
-            """
-        )
-
-        # 右侧 SDK wheel 样式
-        self.sdk_wheel_label.setStyleSheet(
-            """
-            QLabel {
-                font-size: 12px;
-                color: #666666;
-                border: none;
-                background: transparent;
-            }
-            """
-        )
-
-        main_layout.addWidget(
-            self.build_info_bar
-        )
-
-        # =========================================================
-        # 顶部 - 设备控制栏
-        # =========================================================
-        self.device_panel = DevicePanel()
-        main_layout.addWidget(
-            self.device_panel
-        )
-
-        sep_top = QWidget()
-        sep_top.setFixedHeight(1)
-        sep_top.setStyleSheet(
-            "background-color: #cccccc;"
-        )
-        main_layout.addWidget(
-            sep_top
-        )
-
-        # =========================================================
-        # 中部 - 多传感器滚动显示区
-        # =========================================================
-        self.multi_viewer = MultiSensorViewer()
-        main_layout.addWidget(
-            self.multi_viewer,
-            1,
-        )
+        self.home_page = HomePage()
+        self.stack.addWidget(self.home_page)
+        self.home_page.category_selected.connect(self._open_category)
+        # 首页设备计数兜底：正在出流的传感器会被 SDK 独占而扫描不到
+        self.home_page.set_live_sns_provider(self._streaming_sns)
 
         # =========================================================
         # 状态栏

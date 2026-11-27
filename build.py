@@ -215,6 +215,25 @@ def install_deps():
     ], cwd=PROJECT_ROOT)
 
 
+def get_app_data_files():
+    """UI assets that must ship with the executable.
+
+    Do NOT add app/capture_client/data/ here: it contains runtime recordings
+    (several GB of .npy/.mp4) and would blow past PyInstaller's 4 GB archive
+    limit. Only small static resources needed by the UI are bundled.
+    """
+    assets = [
+        "app/styles.qss",
+        "app/icons/combo_down_arrow.png",
+        "app/capture_client/config/sensor_fingers.json",
+    ]
+    assets.extend(
+        f"app/images/{path.name}"
+        for path in sorted((PROJECT_ROOT / "app" / "images").glob("*.png"))
+    )
+    return [asset for asset in assets if (PROJECT_ROOT / asset).is_file()]
+
+
 def build_exe(wheel):
     """Build the single-file executable with PyInstaller."""
     sdk_distribution, sdk_module = get_sdk_names(wheel)
@@ -225,7 +244,15 @@ def build_exe(wheel):
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--clean", "--onefile", "--windowed", "--name", name,
-        "--add-data", f"app{sep}app",
+    ]
+    # Add each asset at its original app/... path so that the runtime
+    # lookups (Path(__file__).parent/...) still resolve after packaging.
+    for asset in get_app_data_files():
+        src = PROJECT_ROOT / asset
+        dst = str(Path(asset).parent.as_posix())
+        cmd += ["--add-data", f"{src}{sep}{dst}"]
+
+    cmd += [
         "--collect-all", sdk_module,
         "--copy-metadata", sdk_distribution,
         "--exclude-module", excluded_sdk,

@@ -27,7 +27,7 @@ from PyQt6.QtGui import QColor, QPainter, QPalette, QPen
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QGroupBox, QLabel, QVBoxLayout, QWidget,
 )
-from pyvitaisdk import VTSDataType, VTSDeviceFinder, VTSensor, VTSError
+from app.sdk import VTSDataType, VTSDeviceFinder, VTSensor, VTSError
 
 # --------------------------------------------------------------------------- #
 # 路径与常量
