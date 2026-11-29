@@ -35,3 +35,4 @@ app/capture_client/config/sensor_fingers.json
 
 # 崩溃日志
 /crash.log
+/ViTaiViewer-*.spec

@@ -166,6 +166,8 @@ def write_build_info(wheel_path):
 
     main_window.py 运行时只读取该模块，
     不需要执行 Git 命令，也不需要重新扫描 wheel。
+
+    返回识别到的版本号，供构建产物命名使用。
     """
     git_branch = get_git_branch()
     app_version = get_app_version(git_branch)
@@ -227,6 +229,8 @@ def get_window_title(
     print(f"      SDK wheel  : {sdk_wheel}")
     print(f"      Output     : {BUILD_INFO_FILE}")
 
+    return app_version
+
 
 def install_sdk(wheel):
     """Stop the build if installation of the selected SDK fails."""
@@ -267,12 +271,12 @@ def get_app_data_files():
     return [asset for asset in assets if (PROJECT_ROOT / asset).is_file()]
 
 
-def build_exe(wheel):
+def build_exe(wheel, app_version):
     """Build the single-file executable with PyInstaller."""
     sdk_distribution, sdk_module = get_sdk_names(wheel)
     excluded_sdk = "pyvitaisdk" if sdk_module == "bcvts_gel" else "bcvts_gel"
     sep = ";" if sys.platform == "win32" else ":"
-    name = "ViTaiViewer"
+    name = f"ViTaiViewer-{app_version}"
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -350,7 +354,7 @@ def main():
     # GIT_BRANCH = "dev-1.0.1"
     # SDK_WHEEL = "pyvitaisdk4bc-1.0.13-py3-none-win_amd64"
     # ---------------------------------------------------------
-    write_build_info(wheel)
+    app_version = write_build_info(wheel)
 
     print()
 
@@ -365,7 +369,7 @@ def main():
 
     print()
 
-    build_exe(wheel)
+    build_exe(wheel, app_version)
 
     dist = PROJECT_ROOT / "dist"
 
@@ -373,9 +377,9 @@ def main():
     print("[4/4] Build complete!")
 
     exe_name = (
-        "ViTaiViewer.exe"
+        f"ViTaiViewer-{app_version}.exe"
         if sys.platform == "win32"
-        else "ViTaiViewer"
+        else f"ViTaiViewer-{app_version}"
     )
 
     print(f"      Output: {dist / exe_name}")
