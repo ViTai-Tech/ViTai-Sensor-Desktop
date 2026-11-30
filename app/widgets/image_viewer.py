@@ -76,6 +76,14 @@ class ImageLabel(QLabel):
             self.setStyleSheet(_IMG_IDLE_STYLE)
         self._update_display()
 
+    def set_no_signal(self):
+        """清除画面并显示“无信号”占位（传感器断流 / 拔线）。"""
+        self._pixmap = None
+        self._source_array = None
+        self._loading = False
+        self.setStyleSheet(_IMG_IDLE_STYLE)
+        self._update_display()
+
     def set_image(self, img_array, is_depth=False):
         if img_array is None:
             return

@@ -96,6 +96,7 @@ class SensorWorker(QThread):
     fps_updated = pyqtSignal(float)
     connected = pyqtSignal()
     disconnected = pyqtSignal()
+    no_signal = pyqtSignal()  # 无新帧（VTS-5004 / 传感器拔掉），对应行应显示“无信号”
     weight_status = pyqtSignal(bool, str)
 
     def __init__(self, config, marker_size=9, marker_offsets=None, weight_dir=None,
@@ -224,7 +225,9 @@ class SensorWorker(QThread):
                     print(e)
                     if _is_no_frame_error(e):
                         # 无新帧（传感器拔掉）：停止采集，不再向外推送画面。
+                        # 通知 UI 把这一路重置为“无信号”，避免停留在最后一帧造成误判。
                         # 不做连续失败计数：实测中错误帧与成功帧会交替出现。
+                        self.no_signal.emit()
                         return
                     raise
 

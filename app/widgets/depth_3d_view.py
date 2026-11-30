@@ -1250,5 +1250,9 @@ class DepthViewWidget(QStackedWidget):
         # 3D 不可见时 set_loading(False) 仍会每帧 clear_display()，一并注释掉
         # self.view_3d.set_loading(loading)
 
+    def set_no_signal(self) -> None:
+        self.view_2d.set_no_signal()
+        self.view_3d.clear()
+
     def release_resources(self) -> None:
         self.view_3d.release_resources()

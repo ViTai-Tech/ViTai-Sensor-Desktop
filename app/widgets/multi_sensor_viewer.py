@@ -181,6 +181,16 @@ class SensorRowWidget(QFrame):
         for view in (self.raw_view, self.depth_view, self.marker_view):
             view.set_loading(loading)
 
+    def set_no_signal(self):
+        """无新帧：清空画面与状态，显式显示“无信号”而不是停留在最后一帧。"""
+        for view in (self.raw_view, self.depth_view, self.marker_view):
+            view.set_no_signal()
+        self.fps_label.setText("无信号")
+        self.fps_label.setStyleSheet("color: #f87171; font-weight: 700;")
+        self.slip_label.setText("●\n--")
+        self.slip_label.setStyleSheet("color: #475569;")
+        self.force_plots.reset()
+
     # 3D 切换暂注释掉，默认只渲染 2D（代码先留着）
     # def set_depth_mode(self, mode):
     #     """切换深度图显示模式（"2d" / "3d"）。"""
@@ -243,6 +253,7 @@ class SensorRowWidget(QFrame):
         self.slip_label.setText(f"●\n{name}")
 
     def set_fps(self, fps):
+        self.fps_label.setStyleSheet("color: #94a3b8;")
         if fps is None:
             self.fps_label.setText("帧率: --")
         else:
@@ -491,6 +502,11 @@ class MultiSensorViewer(QWidget):
             row = self._rows.get(sn)
             if row is not None:
                 row.set_loading(loading)
+
+    def set_no_signal(self, sn):
+        row = self._rows.get(sn)
+        if row is not None:
+            row.set_no_signal()
 
     def reset(self):
         self._sns = []

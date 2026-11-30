@@ -164,6 +164,10 @@ STRINGS = {
     "cap_none": {"zh": "没有成功打开任何传感器。", "en": "No sensor opened successfully."},
     "cap_streaming": {"zh": "开始出流 {n} 路（点「开始保存」录制 episode，q / Esc 停止）", "en": "Streaming {n} channel(s) (click Start Saving to record, q / Esc to stop)"},
     "cap_read_err": {"zh": "读取 {sn} 出错: {e}", "en": "Error reading {sn}: {e}"},
+    "cap_no_signal": {
+        "zh": "{sn} 无信号：已保留此前采集的数据，之后该路按缺口标记写入，不影响其它传感器。",
+        "en": "{sn} has no signal: data collected so far is kept; this channel is gap-marked from now on; other sensors are unaffected.",
+    },
     "cap_stopped": {"zh": "已停止采集。", "en": "Capture stopped."},
     "cap_fatal": {"zh": "采集线程异常终止: {e}", "en": "Capture thread crashed: {e}"},
     "cap_force_model": {
@@ -431,6 +435,23 @@ def _raw_to_bgr(img):
         if c == 4:
             return cv2.cvtColor(a, cv2.COLOR_BGRA2BGR)
     return None
+
+
+def _imwrite_png(path, bgr):
+    """写 PNG：cv2.imwrite 在 Windows 中文路径下静默失败，改用 imencode + 二进制写。
+
+    同目录的 mp4（VideoWriter）与 npy（np.save）都能处理中文路径，
+    唯独 imwrite 走 OpenCV 自己的文件 API，不支持非 ASCII 路径。
+    """
+    ok, buf = cv2.imencode(".png", bgr)
+    if not ok:
+        return False
+    try:
+        with open(path, "wb") as f:
+            f.write(buf.tobytes())
+        return True
+    except OSError:
+        return False
 
 
 def _capture_still_image(sensor):
@@ -784,6 +805,8 @@ class DataCaptureWorker(QThread):
         self._sensor_workers = dict(sensor_workers) if sensor_workers else None
         self._last_ts = {}      # sn -> 上次落盘帧的时间戳（共享模式下用于去重）
         self._last_frames = {}  # sn -> 最近一次解析后的帧数据
+        self._no_signal_sns = set()   # 录制中掉线的 SN：不再写入冻结的最后一帧
+        self._no_signal_frame = {}    # sn -> episode 内开始无信号的帧号
         self._lock = threading.Lock()
         self._spec = None
         self._episode_start = False   # 面板请求开始一个 episode
@@ -829,12 +852,18 @@ class DataCaptureWorker(QThread):
         with self._lock:
             self._discard = True
 
+    def mark_no_signal(self, sn):
+        """某路渲染线程无新帧：只标记该路，不停止采集也不影响其它路保存。"""
+        with self._lock:
+            self._no_signal_sns.add(sn)
+
     # -- worker 线程 --
     def run(self):
         sensors = []  # [(sn, sensor), ...]
         force_models = {}   # SN -> 力模型路径（None = 该传感器只记形变，不请求 6 维力）
         rec = None
         failed = False
+        seen_no_signal = set()   # 已播报过“无信号”的 SN
         try:
             self.status.emit(tr("cap_opening", n=len(self._sensors_sn)))
             sensor_labels = []
@@ -909,6 +938,14 @@ class DataCaptureWorker(QThread):
                     self._episode_stop = False
                     recalib = self._recalibrate
                     self._recalibrate = False
+                    current_ns = set(self._no_signal_sns)
+
+                # 新掉线的路：记录从哪一帧起按缺口写入；此前已写盘的数据保持不动。
+                for ns_sn in current_ns - seen_no_signal:
+                    seen_no_signal.add(ns_sn)
+                    self._no_signal_frame[ns_sn] = (
+                        rec["next_frame"] if rec is not None else 0)
+                    self.status.emit(tr("cap_no_signal", sn=ns_sn))
 
                 # 重新标定：SDK 重设背景，基线/背景图下一帧重建
                 if recalib:
@@ -931,6 +968,11 @@ class DataCaptureWorker(QThread):
                 frames = {}   # SN -> 本帧数据 dict
                 updated = False
                 for sn, sensor in sensors:
+                    if sn in current_ns:
+                        # 该路已无新帧：latest_data() 只会返回冻结的最后一帧，
+                        # 不再写入（避免制造重复旧帧）；交给 recorder 的缺口补位
+                        # 写 NaN/-1 标记，其它传感器照常采集落盘。
+                        continue
                     try:
                         types = list(dts)
                         # 力与滑动检测互相独立：力要力模型，slip 只要有 SLIP_STATE 类型就请求
@@ -1023,6 +1065,8 @@ class DataCaptureWorker(QThread):
                                 self._recording = True
                             self.episode_changed.emit(True, rec["describe"])
                             self.status.emit(tr("cap_episode_start", desc=rec["describe"]))
+                            if rec.get("calib_status"):
+                                self.status.emit(rec["calib_status"])
                 elif ep_stop and rec is not None:
                     self._end_episode(rec)
                     rec = None
@@ -1085,6 +1129,11 @@ class DataCaptureWorker(QThread):
         spec = self._spec or {}
         task = _sanitize_name(spec.get("task"), "unnamed")
         save = set(save)
+        calib_status = None
+        # episode 内的无信号起点：录制前已掉线的路从第 0 帧起按缺口标记
+        with self._lock:
+            ns_at_start = set(self._no_signal_sns)
+        self._no_signal_frame = {sn: 0 for sn in ns_at_start}
         if not save:
             self.status.emit(tr("start_no_type_msg"))
             return None
@@ -1125,15 +1174,17 @@ class DataCaptureWorker(QThread):
                 if img is None:
                     img = _capture_still_image(sensor)   # 即时取图兜底
                 bgr = _raw_to_bgr(img) if img is not None else None
-                if bgr is not None and cv2.imwrite(
+                if bgr is not None and _imwrite_png(
                         os.path.join(d, "calibrate.png"), bgr):
                     saved_calib.append(sn)
                 else:
                     missing_calib.append(sn)
+            # 状态延后到 run() 的 cap_episode_start 之后再发，避免被覆盖
+            calib_status = None
             if missing_calib:
-                self.status.emit(tr("calibrate_fail", sns=", ".join(missing_calib)))
+                calib_status = tr("calibrate_fail", sns=", ".join(missing_calib))
             elif saved_calib:
-                self.status.emit(tr("calibrate_saved", sns=", ".join(saved_calib)))
+                calib_status = tr("calibrate_saved", sns=", ".join(saved_calib))
 
         index_f = open(os.path.join(episode_dir, "frames_index.csv"), "w", newline="")
         csv.writer(index_f).writerow(
@@ -1151,6 +1202,7 @@ class DataCaptureWorker(QThread):
             "index_f": index_f,
             "next_frame": 0,
             "describe": episode_dir,
+            "calib_status": calib_status if "CALIBRATE_IMG" in save else None,
         }
         self._write_episode_meta(rec, "recording")
         return rec
@@ -1165,6 +1217,8 @@ class DataCaptureWorker(QThread):
                 "force_model": (rec.get("force_models") or {}).get(sn),
                 "save_types": sorted(r.save_types) if r is not None else [],
                 "dropped_frames": r.dropped if r is not None else 0,
+                "no_signal": sn in self._no_signal_frame,
+                "no_signal_from_frame": self._no_signal_frame.get(sn),
             })
         meta = {
             "recording": {"start_time": rec["start_time"], "status": status},

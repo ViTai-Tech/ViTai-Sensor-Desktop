@@ -332,6 +332,9 @@ class ViewerPage(QWidget):
             worker.fps_updated.connect(
                 lambda fps, sn=sn: self._on_fps_updated(sn, fps)
             )
+            worker.no_signal.connect(
+                lambda sn=sn: self._on_no_signal(sn)
+            )
             worker.weight_status.connect(self._on_weight_status)
             self._workers[sn] = worker
             worker.start()
@@ -406,6 +409,12 @@ class ViewerPage(QWidget):
     def _on_fps_updated(self, sn, fps):
         self._fps[sn] = fps
         self.multi_viewer.set_fps(sn, fps)
+
+    def _on_no_signal(self, sn):
+        """某路无新帧：只把这一行置为“无信号”，其余传感器照常显示/保存。"""
+        self._fps.pop(sn, None)
+        self.multi_viewer.set_no_signal(sn)
+        self.capture_panel.mark_sensor_no_signal(sn)
 
     def _on_worker_error(self, sn, message, suggestion):
         self._remove_worker(sn)

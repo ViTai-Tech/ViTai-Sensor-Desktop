@@ -348,6 +348,12 @@ class CaptureConfigWidget(QWidget):
         self._rendering_streaming = bool(on)
         self._refresh_recording_ui()
 
+    def mark_sensor_no_signal(self, sn):
+        """某路渲染线程无新帧：只标记该路，不停止采集也不影响其它路保存。"""
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.mark_no_signal(sn)
+
     def set_sensor_workers_provider(self, cb):
         """注入渲染线程 worker 表提供者。
 
