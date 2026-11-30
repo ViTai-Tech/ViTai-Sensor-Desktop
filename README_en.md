@@ -47,7 +47,7 @@ Packaged executable will be in the `dist/` directory.
 
 ## Usage
 
-![screenshot](image.png)
+![screenshot](1.1.0_image.png)
 
 Follow the numbered buttons on the interface:
 
@@ -85,7 +85,7 @@ sensor-desktop-app/
 ├── wheels/
 │   ├── linux/              # Linux SDK wheel
 │   └── windows/            # Windows SDK wheel
-└── image.png               # Screenshot
+└── 1.1.0_image.png               # Screenshot
 ```
 
 ## Troubleshooting

@@ -47,7 +47,7 @@ python build.py
 
 ## 使用步骤
 
-![screenshot](image.png)
+![screenshot](1.1.0_image.png)
 
 操作顺序按界面按钮编号执行：
 
@@ -96,7 +96,7 @@ ViTai-Sensor-Desktop/
 │   └── settings.json           # exe 运行并保存设置时生成，记录权重目录
 ├── README.md                   # 中文说明
 ├── README_en.md                # 英文说明
-└── image.png                   # 界面截图
+└── 1.1.0_image.png                   # 界面截图
 ```
 
 源码运行时，`settings.json` 保存在项目根目录；打包后运行时，保存在可执行文件同目录。力模型放在用户选择的外部权重目录中。
