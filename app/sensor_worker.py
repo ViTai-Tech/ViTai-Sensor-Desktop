@@ -11,6 +11,20 @@ from app.sdk import FrameNotAvailableError
 # 不能 N 个线程同时开（前面已开、正在传图的传感器会抢带宽，导致后面标定极慢/失败）。
 _OPEN_LOCK = threading.Lock()
 
+# SDK 的 VTS-5004：取不到新帧（传感器拔掉 / 采集线程被长时间抢占）。
+_NO_FRAME_ERROR_CODE = 5004
+
+
+def _is_no_frame_error(exc):
+    """识别 “No new frame within ...” (VTS-5004) 错误，兼容两种 SDK 的错误字段。"""
+    if getattr(exc, "error_code", None) == _NO_FRAME_ERROR_CODE:
+        return True
+    if FrameNotAvailableError is not None and isinstance(exc, FrameNotAvailableError):
+        return True
+    text = str(exc)
+    return "VTS-5004" in text or "No new frame within" in text
+
+
 # 轻量数据：每帧都采，仅从视频流取帧，不含任何推理，CPU 开销可忽略。
 _LIGHT_DATA_TYPES = (
     VTSDataType.TIME_STAMP,
@@ -162,7 +176,6 @@ class SensorWorker(QThread):
             last_display_time = 0.0
             last_heavy_time = 0.0
             merged = {}          # 合并后的最新数据：轻量帧只刷新 warp/raw/time，重量结果保留上一帧
-            consecutive_misses = 0
             self._running = True
 
             while self._running:
@@ -185,16 +198,12 @@ class SensorWorker(QThread):
                 try:
                     data = self._vtsensor.collect_sensor_data(*data_types)
                 except VTSError as e:
-                    if FrameNotAvailableError is not None and isinstance(e, FrameNotAvailableError):
-                        # 采集线程被抢 CPU 导致队列短暂为空：跳过本帧，不整行移除。
-                        # 连续失败过多时才向上抛，避免相机真的卡死时无限空转。
-                        consecutive_misses += 1
-                        if consecutive_misses >= 30:
-                            raise
-                        time.sleep(0.01)
-                        continue
+                    print(e)
+                    if _is_no_frame_error(e):
+                        # 无新帧（传感器拔掉）：停止采集，不再向外推送画面。
+                        # 不做连续失败计数：实测中错误帧与成功帧会交替出现。
+                        return
                     raise
-                consecutive_misses = 0
 
                 merged.update(data)
 
@@ -202,6 +211,7 @@ class SensorWorker(QThread):
                     self._latest = dict(merged)
 
                 if now - last_display_time >= self._display_interval:
+                    # print(merged)
                     self.data_ready.emit(dict(merged))
                     last_display_time = now
 
