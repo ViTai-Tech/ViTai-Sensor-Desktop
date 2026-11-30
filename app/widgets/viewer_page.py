@@ -61,18 +61,56 @@ PREVIEW_FPS_CROWDED = 12
 LOW_CPU_CORES = 4              # CPU 逻辑核心数 <= 此值视为低配
 PREVIEW_FPS_LOW_CPU_MIN = 8    # 低配且多路时的兜底帧率
 
+# --------------------------------------------------------------------------- #
+# 重推理帧率控制（marker_img / diff_img / depth / 力等计算型数据）
+#
+# 重推理帧率直接决定「计算型视频」里唯一帧的数量：采集主循环按轻量帧率(~80fps)
+# 写 mp4，而 marker 等只有重推理帧才更新；8fps 重推理 → 每帧重复约 10 次，视频
+# 明显卡顿。按传感器路数自适应：单路尽量拉高，多路保守，避免抢占采集线程。
+# 目标值只是上限，SensorWorker 会按实测推理耗时把间隔限制在「耗时」附近，
+# 因此即使设很高也不会真的每帧都跑满重推理。另可用 settings.json 的
+# "heavy_fps" 覆盖（数字 / "auto" / "high" / "medium" / "low"）。
+# --------------------------------------------------------------------------- #
+HEAVY_FPS_AUTO = 60            # 单路 / 高配默认（目标上限；实际受推理耗时约束）
+HEAVY_FPS_BY_SENSOR = {2: 20, 3: 14}   # 2/3 路折中，>=4 路沿用低档
+HEAVY_FPS_CROWDED = 8
+HEAVY_FPS_MIN = 5
+HEAVY_FPS_MAX = 60
 
-def _load_preview_fps_setting():
-    """读取 settings.json 的 preview_fps 配置，异常时回退 'auto'。"""
+
+def _load_setting(name, default="auto"):
+    """读取 settings.json 的单个配置项，异常时回退 default。"""
     try:
         if os.path.exists(SETTINGS_FILE):
             with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            v = data.get("preview_fps", "auto")
-            return v if isinstance(v, (str, int, float)) else "auto"
+            v = data.get(name, default)
+            return v if isinstance(v, (str, int, float)) else default
     except Exception:
         pass
-    return "auto"
+    return default
+
+
+def _resolve_heavy_fps(n_sensors):
+    """根据配置 + 路数计算重推理目标帧率。"""
+    cfg = _load_setting("heavy_fps")
+    if isinstance(cfg, (int, float)) and not isinstance(cfg, bool):
+        return max(HEAVY_FPS_MIN, min(HEAVY_FPS_MAX, int(cfg)))
+    key = str(cfg).strip().lower()
+    if key == "high":
+        return HEAVY_FPS_MAX
+    if key == "medium":
+        return 16
+    if key == "low":
+        return HEAVY_FPS_CROWDED
+    # auto：按路数降档；SensorWorker 还会按实测推理耗时二次放宽
+    return HEAVY_FPS_BY_SENSOR.get(n_sensors, HEAVY_FPS_CROWDED
+                                   if n_sensors >= 4 else HEAVY_FPS_AUTO)
+
+
+def _load_preview_fps_setting():
+    """读取 settings.json 的 preview_fps 配置，异常时回退 'auto'。"""
+    return _load_setting("preview_fps")
 
 
 def _resolve_preview_fps(n_sensors):
@@ -269,6 +307,7 @@ class ViewerPage(QWidget):
         self._fps.clear()
         self._last_preview_ts.clear()  # 重启出流后首帧立即显示，清掉 loading
         self._preview_fps = _resolve_preview_fps(len(sns))
+        self._heavy_fps = _resolve_heavy_fps(len(sns))
 
         marker_size = self.device_panel.get_marker_size()
         offsets = self.device_panel.get_marker_offsets()
@@ -282,6 +321,7 @@ class ViewerPage(QWidget):
                 offsets,
                 weight_dir,
                 display_freq=self._preview_fps,
+                heavy_freq=self._heavy_fps,
             )
             worker.data_ready.connect(
                 lambda data, sn=sn: self._on_data_ready(sn, data)
@@ -313,15 +353,22 @@ class ViewerPage(QWidget):
         self._start_all_workers()
 
     def _on_stop(self):
-        # 停止渲染流输出时，若正在保存数据则同步停止保存（等同点「停止保存」），
-        # 保证录制正常收尾落盘；随后再停渲染 worker。
+        # 顶部「停止」：先结束正在录制的 episode（等同「停止保存」并等待写盘
+        # 排空），再关闭采集线程，最后执行原有停流逻辑。
+        # 采集线程必须一起关闭：它在启动时持有当时渲染 SensorWorker 的快照，
+        # 若留着它只停渲染，下一次「开始」会创建新 worker，而采集线程仍在读
+        # 旧 worker 的缓存帧，导致新 episode 只有目录/表头、没有实际数据。
         panel = getattr(self, "capture_panel", None)
+        episode_saved = False
         if panel is not None:
-            panel.stop_active_episode()
+            episode_saved = panel.stop_active_episode()
+            panel.shutdown()
         self._stop_all_workers()
         self._fps.clear()
         self.set_status("已停止")
         self.set_timestamp("时间戳: --")
+        if episode_saved:
+            self.transient_message.emit("录制数据已落盘保存", 3000)
 
     def _on_calibrate(self):
         for worker in self._workers.values():

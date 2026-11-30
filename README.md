@@ -106,7 +106,7 @@ ViTai-Sensor-Desktop/
 | 问题 | 解决方案 |
 |------|---------|
 | 传感器未识别 | 确认 USB 已连接，点击「刷新」按钮 |
-| 画面卡顿 | 默认显示帧率 30fps，可修改 `main_window.py` 中 `display_freq` 参数 |
+| 画面卡顿 | 默认显示帧率 30fps；采集时计算型数据（marker_img / diff_img 等）的重推理帧率由 `settings.json` 的 `"heavy_fps"` 控制（默认按传感器路数自适应：单路 60、2 路 20、3 路 14、4 路以上 8；也支持 `"high"`/`"medium"`/`"low"` 或数字 5~60）。重推理耗时会自动把间隔限制在「耗时」附近：耗时大时每帧都做重推理（视频帧率 == 重推理帧率，无重复帧），从而避免 marker 视频卡顿 |
 | 打包报错 `appdirs` | 已处理，确保 `build.py` 中包含 `--hidden-import appdirs` |
 | 打包后 numpy 版本冲突 | 确保 numpy < 2.0，pyvitaisdk 依赖 `numpy<=1.26.4` |
 

@@ -99,14 +99,19 @@ class SensorWorker(QThread):
     weight_status = pyqtSignal(bool, str)
 
     def __init__(self, config, marker_size=9, marker_offsets=None, weight_dir=None,
-                 display_freq=15, heavy_freq=8, parent=None):
+                 display_freq=15, heavy_freq=30, parent=None):
         super().__init__(parent)
         self._config = config
         self._marker_size = marker_size
         self._marker_offsets = marker_offsets or [10, 10, 10, 10]
         self._weight_dir = weight_dir
         self._display_interval = 1.0 / max(display_freq, 1)
-        self._heavy_interval = 1.0 / max(heavy_freq, 1)
+        # 重推理目标间隔。实际间隔会按实测耗时动态调整：耗时大时让重推理占满循环
+        # （视频帧率 == 重推理帧率，避免 marker/diff 视频重复帧卡顿）；耗时小时仍补
+        # 轻量帧保留高 fps 原始图。详见运行循环中的 cost 反馈。
+        self._heavy_target_interval = 1.0 / max(float(heavy_freq), 1.0)
+        self._heavy_interval = self._heavy_target_interval
+        self._heavy_cost = 0.0           # 重推理耗时的 EWMA（秒）
         self._running = False
         # 停止意图：与采集循环的 _running 分开，保证「还没开始采集就被要求停止」
         # 的线程在打开/标定完成后立刻退出，而不是白跑一遍完整的开相机流程。
@@ -187,16 +192,34 @@ class SensorWorker(QThread):
                     continue
 
                 now = time.time()
-                if now - last_heavy_time >= self._heavy_interval:
+                heavy_call = now - last_heavy_time >= self._heavy_interval
+                if heavy_call:
                     # 重量推理帧：深度 + marker + 力，按 heavy_freq 限速。
                     data_types = _HEAVY_DATA_TYPES + _LIGHT_DATA_TYPES
                     last_heavy_time = now
+                    t_heavy = time.perf_counter()
                 else:
                     # 轻量帧：只取 warp/raw + 时间戳，重量结果沿用上一帧。
                     data_types = _LIGHT_DATA_TYPES
 
                 try:
                     data = self._vtsensor.collect_sensor_data(*data_types)
+                    if heavy_call:
+                        # 关键：重推理耗时往往远大于轻量帧间隔。若仍按固定间隔插入
+                        # 中间轻量帧，marker/diff 会在视频里被大量重复（8fps 重推理 +
+                        # 80fps 视频 => 每帧重复约 10 次，肉眼即为「卡顿/冻帧」）。
+                        # 这里让重推理「占满」循环：间隔下限取实测耗时，使耗时较大时
+                        # 每帧都做重推理（视频帧率 == 重推理帧率，无重复帧）；耗时很小时
+                        # 仍按目标帧率补轻量帧，保留高 fps 原始图。
+                        cost = time.perf_counter() - t_heavy
+                        self._heavy_cost = (cost if self._heavy_cost <= 0
+                                            else 0.5 * self._heavy_cost + 0.5 * cost)
+                        # 间隔上限取 4 倍目标：既让常态重推理占满循环（无重复帧），
+                        # 又不让首次预热/模型加载的偶发超长耗时把出流长时间拖成轻量帧。
+                        floor = min(self._heavy_cost * 0.9,
+                                    self._heavy_target_interval * 4.0)
+                        self._heavy_interval = max(self._heavy_target_interval,
+                                                   floor, 1.0 / 120.0)
                 except VTSError as e:
                     print(e)
                     if _is_no_frame_error(e):

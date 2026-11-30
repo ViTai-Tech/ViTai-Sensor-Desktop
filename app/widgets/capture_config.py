@@ -11,6 +11,7 @@ DevicePanel 的刷新按钮。
 （与 app/sensor_worker.py 同类的纯逻辑模块，不含界面）。
 """
 import os
+import time
 
 from PyQt6.QtWidgets import (
     QWidget,
@@ -208,14 +209,21 @@ class CaptureConfigWidget(QWidget):
         v.addWidget(self._finger_widget)
         self._finger_widget.setVisible(False)  # 灵巧手才显示，由 set_devices 控制
 
-        # 存储设置
+        # 存储设置：选择文件夹路径（输入框可粘贴路径，也可用「浏览」选择）
         self._store = QGroupBox(tr("store_title"))
         self._store_form = QFormLayout(self._store)
         self._store_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self.task_edit = QLineEdit()
-        self.task_edit.setPlaceholderText(tr("task_placeholder"))
-        self.task_edit.textChanged.connect(self._refresh_path)
-        self._store_form.addRow(tr("label_folder"), self.task_edit)
+        folder_row = QHBoxLayout()
+        folder_row.setSpacing(6)
+        self.folder_edit = QLineEdit()
+        self.folder_edit.setPlaceholderText(tr("folder_placeholder"))
+        self.folder_edit.textChanged.connect(self._refresh_path)
+        self.browse_btn = QPushButton(tr("btn_browse"))
+        self.browse_btn.clicked.connect(self._browse_folder)
+        folder_row.addWidget(self.folder_edit, 1)
+        folder_row.addWidget(self.browse_btn)
+        self._folder_label = QLabel(tr("label_folder"))
+        self._store_form.addRow(self._folder_label, folder_row)
         self.path_label = _PathLabel()
         self.path_label.setObjectName("panelSub")
         self._store_form.addRow(tr("label_path"), self.path_label)
@@ -275,9 +283,17 @@ class CaptureConfigWidget(QWidget):
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
 
+    def _browse_folder(self):
+        """通过系统对话框选择保存文件夹。"""
+        folder = QFileDialog.getExistingDirectory(
+            self, tr("folder_dialog_title"), self.folder_edit.text().strip() or DATA_DIR)
+        if folder:
+            self.folder_edit.setText(os.path.normpath(folder))
+
     def _refresh_path(self):
-        task = _sanitize_name(self.task_edit.text(), "unnamed")
-        self.path_label.setText(os.path.join(DATA_DIR, task) + os.sep)
+        folder = self.folder_edit.text().strip()
+        self.path_label.setText(
+            os.path.abspath(os.path.expanduser(folder)) + os.sep if folder else "")
 
     # -- 文案刷新（语言切换回调，由 capture_engine 统一触发）--
     def retranslate(self):
@@ -286,8 +302,9 @@ class CaptureConfigWidget(QWidget):
         self._sub.setText(tr("panel_subtitle"))
         self.import_btn.setText(tr("btn_import"))
         self._store.setTitle(tr("store_title"))
-        self.task_edit.setPlaceholderText(tr("task_placeholder"))
-        self._store_form.labelForField(self.task_edit).setText(tr("label_folder"))
+        self._folder_label.setText(tr("label_folder"))
+        self.folder_edit.setPlaceholderText(tr("folder_placeholder"))
+        self.browse_btn.setText(tr("btn_browse"))
         self._store_form.labelForField(self.path_label).setText(tr("label_path"))
         self._save_box.setTitle(tr("save_group"))
         self._save_box.retranslate()
@@ -454,14 +471,29 @@ class CaptureConfigWidget(QWidget):
         if self._worker is not None and self._worker.isRunning():
             self._worker.discard_episode()
 
-    def stop_active_episode(self):
+    def stop_active_episode(self, wait_ms=5000):
         """停止正在录制的 episode，效果等同点击「停止保存」。
 
-        宿主停止渲染流输出时调用：若正在保存数据，则同步结束录制并落盘，
-        让「开始保存」在流重新输出后回到可点状态。
+        宿主停止渲染流输出时调用：若正在保存数据，则走与「停止保存」按钮
+        相同的收尾逻辑，并等待 episode 真正结束（写盘队列排空、mp4/npy/csv
+        关闭、meta.json 重写为 completed）后再返回，避免数据尚未落盘就停流。
+        返回本次是否确实结束了一个正在录制的 episode。
         """
-        if self.has_active_episode():
-            self._seg_stop()
+        worker = self._worker
+        if worker is None or not worker.isRunning():
+            return False
+        # 即便尚未进入录制（预热期间刚点了「开始保存」），也要撤销待处理的
+        # 开始请求，避免随后 shutdown 时创建出没有任何数据的空 episode。
+        self._seg_stop()
+        if not worker.episode_active():
+            return False
+        deadline = time.monotonic() + wait_ms / 1000.0
+        while worker.episode_active() and time.monotonic() < deadline:
+            worker.wait(50)
+        if worker.episode_active():
+            self.status.setText(tr("episode_flush_timeout"))
+            return False
+        return True
 
     def shutdown(self):
         """关闭时调用：停采集 worker 线程并等待其释放传感器。"""
@@ -472,13 +504,14 @@ class CaptureConfigWidget(QWidget):
                     self.status.setText(tr("shutdown_timeout"))
         self._worker = None
         self.capture_state_changed.emit(False)
+        self._finger_widget.set_enabled(True)
+        self._refresh_recording_ui()
 
     # -- episode 录制动作 --
     def _seg_start(self):
         if not self._streaming_active():
             return
-        task = _sanitize_name(self.task_edit.text(), "")
-        if not task:
+        if not self.folder_edit.text().strip():
             QMessageBox.warning(self, tr("seg_no_task_title"),
                                 tr("seg_no_task_msg"))
             return
@@ -520,12 +553,16 @@ class CaptureConfigWidget(QWidget):
             cb.blockSignals(False)
 
     def _push_spec(self):
-        """把当前 UI 的录制选项（任务名 + 勾选的保存内容）推给采集线程。"""
+        """把当前 UI 的录制选项（保存文件夹 + 勾选的保存内容）推给采集线程。"""
         if self._worker is None:
             return
         save = {k for k, cb in self._save_checks.items() if cb.isChecked()}
+        folder = self.folder_edit.text().strip()
+        out_dir = os.path.abspath(os.path.expanduser(folder)) if folder else ""
         self._worker.set_spec({
-            "task": _sanitize_name(self.task_edit.text(), ""),
+            "task": _sanitize_name(os.path.basename(os.path.normpath(out_dir)), "unnamed")
+            if out_dir else "",
+            "out_dir": out_dir,
             "save": save,
         })
 
@@ -564,9 +601,13 @@ class CaptureConfigWidget(QWidget):
         self.setFocus()
 
     def _on_finished(self):
-        if self._worker is not None:
-            self._worker.wait(5000)
-            self._worker = None
+        # finished 是 queued 信号：旧采集线程退出时，用户可能已经启动了新线程。
+        # 只处理「发出信号者 == 当前线程」，避免旧的迟到信号清空/等待新线程。
+        worker = self.sender()
+        if worker is None or worker is not self._worker:
+            return
+        self._worker.wait(5000)
+        self._worker = None
         self.capture_state_changed.emit(False)
         self._finger_widget.set_enabled(True)
         # 外侧仍有出流时，「开始保存」继续保持可用

@@ -330,7 +330,7 @@ QMessageBox QPushButton {
 }
 #CategoryCard:hover {
     border-color: #22d3ee;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    background-color: rgba(15, 30, 48, 0.95);
 }
 #CardTitle {
     font-size: 22px;

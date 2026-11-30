@@ -18,6 +18,7 @@ import shutil
 import sys
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -124,14 +125,16 @@ STRINGS = {
     "btn_recalib": {"zh": "重新标定", "en": "Recalibrate"},
     # 存储设置
     "store_title": {"zh": "存储设置", "en": "Storage"},
-    "task_placeholder": {"zh": "例如 cloth；数据存到 data/<此名>/", "en": "e.g. cloth; saved to data/<name>/"},
-    "label_folder": {"zh": "文件夹名", "en": "Folder name"},
+    "folder_placeholder": {"zh": "选择或输入数据保存文件夹", "en": "Choose or enter a save folder"},
+    "btn_browse": {"zh": "浏览…", "en": "Browse…"},
+    "folder_dialog_title": {"zh": "选择保存文件夹", "en": "Choose save folder"},
+    "label_folder": {"zh": "保存文件夹", "en": "Save folder"},
     "label_path": {"zh": "保存路径", "en": "Save path"},
     # 保存内容（与 SAVE_TYPES 中的 SDK 类型名一一对应）
     "save_group": {"zh": "保存数据类型", "en": "Save Content"},
     "save_select_all": {"zh": "全选", "en": "Select All"},
-    "save_CALIBRATE_IMG": {"zh": "CALIBRATE_IMG", "en": "Calibrate image"},
-    "save_WARPED_IMG": {"zh": "WARPED_IMG", "en": "Warped image (incl. calibrate.png)"},
+    "save_CALIBRATE_IMG": {"zh": "CALIBRATE_IMG", "en": "Calibrate image (calibrate.png)"},
+    "save_WARPED_IMG": {"zh": "WARPED_IMG", "en": "Warped image"},
     "save_RAW_IMG": {"zh": "RAW_IMG", "en": "Raw image"},
     "save_DEPTH_MAP": {"zh": "DEPTH_MAP", "en": "Depth map (incl. baseline)"},
     "save_DIFF_IMG": {"zh": "DIFF_IMG", "en": "Diff image"},
@@ -185,6 +188,10 @@ STRINGS = {
         "en": "Discarded current recording episode: {desc}",
     },
     "cap_episode_start": {"zh": "开始录制 episode -> {desc}", "en": "Started recording episode -> {desc}"},
+    "calibrate_saved": {"zh": "已保存标定图 {sns}/calibrate.png",
+                        "en": "Saved calibrate.png for {sns}"},
+    "calibrate_fail": {"zh": "CALIBRATE_IMG 未取到图像（{sns}），calibrate.png 未保存",
+                       "en": "No image for CALIBRATE_IMG ({sns}); calibrate.png not saved"},
     "start_no_type_title": {"zh": "未勾选保存内容", "en": "Nothing selected"},
     "start_no_type_msg": {
         "zh": "请先在「保存数据类型」中至少勾选一个类型后再保存。",
@@ -203,11 +210,12 @@ STRINGS = {
     "start_no_device_msg": {"zh": "请先在顶部 DevicePanel 刷新并连接传感器。", "en": "Refresh and connect sensors in the DevicePanel first."},
     "starting": {"zh": "正在标定并出流…", "en": "Calibrating and streaming..."},
     "shutdown_timeout": {"zh": "等待采集线程退出超时。", "en": "Timed out waiting for capture thread to exit."},
-    "seg_no_task_title": {"zh": "未填写文件夹名", "en": "No folder name"},
-    "seg_no_task_msg": {"zh": "请先在「存储设置」里填写文件夹名。", "en": "Fill in a folder name under Storage first."},
+    "episode_flush_timeout": {"zh": "等待录制数据落盘超时，数据可能仍在写入中。", "en": "Timed out waiting for recording data to flush."},
+    "seg_no_task_title": {"zh": "未选择保存文件夹", "en": "No save folder"},
+    "seg_no_task_msg": {"zh": "请先在「存储设置」里选择保存文件夹。", "en": "Choose a save folder under Storage first."},
     "baseline_confirm_title": {"zh": "提示", "en": "Info"},
     "baseline_confirm_msg": {
-        "zh": "请确认所有传感器当前未被按压。是否继续？",
+        "zh": "请确认所有传感器已经连接成功（有数据出流）并且当前未被按压。是否继续？",
         "en": "Make sure no sensor is being pressed. Continue?",
     },
     "hint_no_stream": {"zh": "尚未出流——请先点「开始采集」。", "en": "Not streaming — click Start Capture first."},
@@ -425,6 +433,21 @@ def _raw_to_bgr(img):
     return None
 
 
+def _capture_still_image(sensor):
+    """从传感器上即时取一张可用于 calibrate.png 的静态图；取不到返回 None。"""
+    for attr in ("get_warped_frame", "get_raw_frame"):
+        fn = getattr(sensor, attr, None)
+        if not callable(fn):
+            continue
+        try:
+            img = fn()
+        except Exception:  # noqa: BLE001 取静态图失败不影响录制
+            img = None
+        if img is not None:
+            return img
+    return None
+
+
 def _sanitize_name(name, default):
     """清洗用户输入的目录/文件名：去路径分隔符与非法字符，返回安全单级名。"""
     s = (name or "").strip().replace("\\", "/").strip("/").replace("/", "_")
@@ -433,9 +456,9 @@ def _sanitize_name(name, default):
     return s.strip(" .") or default
 
 
-def _next_episode_index(task):
-    """扫描 data/<task>/ 下已有的 episode_* 目录，返回下一个索引（从 0 开始）。"""
-    base = os.path.join(DATA_DIR, task)
+def _next_episode_index(base_dir):
+    """扫描 <base_dir>/ 下已有的 episode_* 目录，返回下一个索引（从 0 开始）。"""
+    base = base_dir
     if not os.path.isdir(base):
         return 0
     idxs = []
@@ -536,6 +559,7 @@ class SegmentRecorder:
         self._q = queue.Queue(maxsize=180)   # ~6s 缓冲（深度帧 1.2MB × 180 ≈ 220MB/传感器）
         self._vw = {k: None for k in VIDEO_SAVE_TYPES}
         self._last_vis = {k: None for k in VIDEO_SAVE_TYPES}
+        self._last_src = {k: None for k in VIDEO_SAVE_TYPES}   # 上次转换的源数组（同一对象 = 未更新）
         self._counts = {k: 0 for k in VIDEO_SAVE_TYPES}
         self._depth = None
         self._depth_shape = None
@@ -600,7 +624,14 @@ class SegmentRecorder:
             if kind not in self.save_types:
                 continue
             img = val(kind)
-            bgr = _raw_to_bgr(img) if img is not None else None
+            # 重推理帧（marker/diff）在多个轻量帧里复用同一数组对象：
+            # 同对象直接复用已转换的 BGR，省掉每帧 cvtColor + copy。
+            if img is not None and img is self._last_src[kind]:
+                bgr = self._last_vis[kind]
+            else:
+                bgr = _raw_to_bgr(img) if img is not None else None
+                if img is not None:
+                    self._last_src[kind] = img
             w = self._vw[kind]
             if w is None and bgr is not None:
                 h, wd = bgr.shape[:2]
@@ -710,6 +741,12 @@ class _SharedSensor:
         # types 只为兼容原调用签名；渲染线程已按全量类型采集
         return self._worker.latest_data()
 
+    def get_warped_frame(self):
+        return self._worker.latest_data().get(VTSDataType.WARPED_IMG)
+
+    def get_raw_frame(self):
+        return self._worker.latest_data().get(VTSDataType.RAW_IMG)
+
     def calibrate(self):
         # 转发给渲染线程：由它重新标定，采集端基线随后重建
         self._worker.calibrate()
@@ -724,11 +761,11 @@ class DataCaptureWorker(QThread):
 
     保存内容由 set_spec 注入的 save 集合决定（SAVE_TYPES 中的 SDK 类型名），
     决定的是「落盘哪些类型」；时间戳恒取用于帧去重，其余数据类型按可用类型请求。
-    产物结构：
-        data/<task>/episode_<N>/frames_index.csv   逐帧时间轴总表
-        data/<task>/episode_<N>/meta.json
-        data/<task>/episode_<N>/<sn>/calibrate.png
-        data/<task>/episode_<N>/<sn>/<小写类型名>/segment_XXXXXX.{mp4,npy}
+    产物结构（out_dir 未指定时回退到 data/<task>/）：
+        <out_dir>/episode_<N>/frames_index.csv   逐帧时间轴总表
+        <out_dir>/episode_<N>/meta.json
+        <out_dir>/episode_<N>/<sn>/calibrate.png
+        <out_dir>/episode_<N>/<sn>/<小写类型名>/segment_XXXXXX.{mp4,npy}
 
     信号：
         status(str)
@@ -771,6 +808,9 @@ class DataCaptureWorker(QThread):
 
     def stop_episode(self):
         with self._lock:
+            # 撤销尚未被 run() 处理的「开始保存」，避免刚点开始就停止时
+            # 在渲染流已停之后创建出一个没有任何数据的空 episode。
+            self._episode_start = False
             self._episode_stop = True
 
     def request_recalibrate(self):
@@ -851,9 +891,11 @@ class DataCaptureWorker(QThread):
             BASE_DTS = (VTSDataType.TIME_STAMP,)
             statics = {}          # SN -> {"calibrate"}（首帧标定图，供 calibrate.png 使用）
             slip_bad = set()      # 请求 SLIP_STATE 失败过的 SN（该台本次出流不再请求 slip）
-            start_t = time.monotonic()
-            frame_count = 0
+            # 滚动帧率估计：只用最近若干帧的时间戳，避免「出流刚开始就录制」时
+            # 沿用初始值 30fps 导致视频被写成慢动作；也不受早期标定/预热拖慢影响。
+            frame_times = deque(maxlen=31)
             fps_est = 30.0
+            scan_start_t = time.monotonic()
             self.streaming.emit(True)
             self.status.emit(tr("cap_streaming", n=len(sensors)))
 
@@ -956,15 +998,31 @@ class DataCaptureWorker(QThread):
                     except VTSError as e:
                         self.status.emit(tr("cap_read_err", sn=sn, e=e))
 
-                # episode 状态机：「开始保存 / 停止保存」是录制的唯一驱动
+                # 滚动估计真实采集帧率（视频写盘 fps 用，避免慢动作）
+                if updated:
+                    frame_times.append(time.monotonic())
+                    if len(frame_times) >= 2:
+                        span = frame_times[-1] - frame_times[0]
+                        if span > 1e-6:
+                            fps_est = min(max((len(frame_times) - 1) / span, 5.0), 120.0)
+
+                # episode 状态机：「开始保存 / 停止保存」是录制的唯一驱动。
+                # 帧率估计稳定前先不建录制器，否则首段会沿用初始 30fps 被写成慢动作；
+                # 请求保留在 _episode_start，下一轮再启动。
                 if ep_start and rec is None:
-                    rec = self._begin_episode(sensors, sn_list, sensor_labels,
-                                              force_models, slip_bad, statics, save, fps_est)
-                    if rec is not None:
-                        with self._lock:
-                            self._recording = True
-                        self.episode_changed.emit(True, rec["describe"])
-                        self.status.emit(tr("cap_episode_start", desc=rec["describe"]))
+                    # 至少采到 8 帧且出流满 0.5s，帧率估计才可靠（避开首帧预热/标定抖动）
+                    if len(frame_times) < 8 or time.monotonic() - scan_start_t < 0.5:
+                        if not ep_stop:   # 预热期间用户已点停止 → 取消本次启动
+                            with self._lock:
+                                self._episode_start = True
+                    else:
+                        rec = self._begin_episode(sensors, sn_list, sensor_labels,
+                                                  force_models, slip_bad, statics, save, fps_est)
+                        if rec is not None:
+                            with self._lock:
+                                self._recording = True
+                            self.episode_changed.emit(True, rec["describe"])
+                            self.status.emit(tr("cap_episode_start", desc=rec["describe"]))
                 elif ep_stop and rec is not None:
                     self._end_episode(rec)
                     rec = None
@@ -988,9 +1046,7 @@ class DataCaptureWorker(QThread):
                         + [int((frames.get(sn) or {}).get("ts") or 0) for sn in sn_list])
                     rec["next_frame"] += 1
 
-                frame_count += 1
-                fps_est = frame_count / max(time.monotonic() - start_t, 1e-6)
-                self.msleep(1)
+                self.msleep(0 if fps_est >= 60 else 1)
         except Exception as e:  # noqa: BLE001 让异常原因可见，而不是静默结束线程
             failed = True
             self.status.emit(tr("cap_fatal", e=e))
@@ -1032,8 +1088,10 @@ class DataCaptureWorker(QThread):
         if not save:
             self.status.emit(tr("start_no_type_msg"))
             return None
-        idx = _next_episode_index(task)
-        episode_dir = os.path.join(DATA_DIR, task, f"episode_{idx}")
+        out_dir = (spec.get("out_dir") or "").strip()
+        base_dir = os.path.abspath(os.path.expanduser(out_dir)) if out_dir else os.path.join(DATA_DIR, task)
+        idx = _next_episode_index(base_dir)
+        episode_dir = os.path.join(base_dir, f"episode_{idx}")
         os.makedirs(episode_dir, exist_ok=True)
 
         recorders = {}
@@ -1046,14 +1104,36 @@ class DataCaptureWorker(QThread):
                 ssave.discard("SLIP_STATE")      # 该台 SLIP_STATE 请求不通：不落地 slip
             recorders[sn] = SegmentRecorder(episode_dir, sn, ssave, fps_est)
 
-        # 静态小文件：随对应类型自动保存（出流首帧捕获，重标定后重建）
-        for sn in sn_list:
-            st = statics.get(sn) or {}
-            d = os.path.join(episode_dir, sn)
-            os.makedirs(d, exist_ok=True)
-            if ({"CALIBRATE_IMG", "WARPED_IMG"} & save
-                    and st.get("calibrate") is not None):
-                cv2.imwrite(os.path.join(d, "calibrate.png"), st["calibrate"])
+        # 静态标定图 calibrate.png：仅当勾选 CALIBRATE_IMG 时保存（严格按选择）。
+        # 取图顺序：首帧静态图 statics -> 最近帧缓存 -> 即时向传感器取一张，
+        # 确保「勾选了 CALIBRATE_IMG」时一定能落盘（此前若在出流刚开始就录制，
+        # statics 尚为空会漏存，且 episode 只建一次不会补）。
+        missing_calib = []
+        saved_calib = []
+        if "CALIBRATE_IMG" in save:
+            for sn, sensor in sensors:
+                d = os.path.join(episode_dir, sn)
+                os.makedirs(d, exist_ok=True)
+                img = (statics.get(sn) or {}).get("calibrate")
+                if img is None:
+                    last = self._last_frames.get(sn) or {}
+                    img = last.get("CALIBRATE_IMG")
+                    if img is None:
+                        img = last.get("WARPED_IMG")
+                    if img is None:
+                        img = last.get("RAW_IMG")
+                if img is None:
+                    img = _capture_still_image(sensor)   # 即时取图兜底
+                bgr = _raw_to_bgr(img) if img is not None else None
+                if bgr is not None and cv2.imwrite(
+                        os.path.join(d, "calibrate.png"), bgr):
+                    saved_calib.append(sn)
+                else:
+                    missing_calib.append(sn)
+            if missing_calib:
+                self.status.emit(tr("calibrate_fail", sns=", ".join(missing_calib)))
+            elif saved_calib:
+                self.status.emit(tr("calibrate_saved", sns=", ".join(saved_calib)))
 
         index_f = open(os.path.join(episode_dir, "frames_index.csv"), "w", newline="")
         csv.writer(index_f).writerow(
