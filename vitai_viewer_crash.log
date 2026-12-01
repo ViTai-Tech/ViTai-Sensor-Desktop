@@ -1,0 +1,5 @@
+Windows fatal exception: code 0x8001010d
+
+Current thread 0x00006e9c (most recent call first):
+  File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 113 in main
+  File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 117 in <module>

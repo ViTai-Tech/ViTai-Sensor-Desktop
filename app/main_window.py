@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import (
 
 from app.build_info import APP_VERSION, GIT_BRANCH, SDK_WHEEL
 from app.widgets.home_page import HomePage
-from app.widgets.viewer_page import ViewerPage
 
 
 class MainWindow(QMainWindow):
@@ -110,6 +109,9 @@ class MainWindow(QMainWindow):
     def _open_category(self, cat_id):
         page = self._viewer_pages.get(cat_id)
         if page is None:
+            # 查看器依赖 cv2/numpy/pyqtgraph/moderngl，首次进入时再加载
+            from app.widgets.viewer_page import ViewerPage
+
             page = ViewerPage(cat_id)
             page.back_requested.connect(self._go_home)
             page.status_changed.connect(self.status_label.setText)

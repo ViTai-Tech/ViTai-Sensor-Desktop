@@ -266,7 +266,9 @@ def get_app_data_files():
     ]
     assets.extend(
         f"app/images/{path.name}"
-        for path in sorted((PROJECT_ROOT / "app" / "images").glob("*.png"))
+        for path in sorted((PROJECT_ROOT / "app" / "images").iterdir())
+        if path.is_file()
+        and path.suffix.lower() in {".png", ".jpg", ".jpeg"}
     )
     return [asset for asset in assets if (PROJECT_ROOT / asset).is_file()]
 
@@ -280,7 +282,7 @@ def build_exe(wheel, app_version):
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
-        "--clean", "--onefile", "--windowed", "--name", name,
+        "--clean", "--onedir", "--windowed", "--name", name,
     ]
     # Add each asset at its original app/... path so that the runtime
     # lookups (Path(__file__).parent/...) still resolve after packaging.
@@ -381,8 +383,10 @@ def main():
         if sys.platform == "win32"
         else f"ViTaiViewer-{app_version}"
     )
+    output_dir = dist / f"ViTaiViewer-{app_version}"
 
-    print(f"      Output: {dist / exe_name}")
+    print(f"      Output: {output_dir / exe_name}")
+    print(f"      Distribute the whole directory: {output_dir}")
 
 
 if __name__ == "__main__":

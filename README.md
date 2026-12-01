@@ -10,6 +10,7 @@ ViTai 视触觉传感器桌面查看器，基于 PyQt6 构建，支持实时查�
 - 滑动状态检测
 - 传感器校准
 - 自定义 ONNX 权重加载（按传感器 SN 匹配）
+- 多模态数据录制保存（图像 / 深度 / 力 / 滑移等 12 类，按 episode 分段落盘）
 - 跨平台支持（Linux / Windows）
 
 ## Requirements
@@ -66,6 +67,56 @@ BC_20260529_mini/
 
 **② 开始（停止后恢复）** — 如果按了「停止」，可点击「开始」重新采集，**无需重新连接**。
 
+## 数据保存
+
+进入任意传感器类别页面后，右侧常驻「数据采集」面板负责录制与落盘，与顶部「连接 / 开始 / 停止」按钮互不冲突。
+
+### 使用步骤
+
+1. 连接设备并开始出流（顶部选择 SN → 「连接」）；灵巧手可先点击「导入配置 [可选]」指定手指与 SN 的对应关系。
+2. **存储设置** — 在「保存文件夹」输入框粘贴路径，或点击「浏览…」选择目录。
+3. **保存数据类型** — 勾选需要落盘的数据（默认勾选 `CALIBRATE_IMG`、`WARPED_IMG`），点击「全选」可一次选齐全部 12 类。
+4. **任务录制** — 点击「开始保存」录制一个 episode，点击「停止保存」结束并写盘。同一文件夹下多次录制会自动编号 `episode_0`、`episode_1` …
+5. 也可按 `q` / `Esc` 停止；返回首页时会询问「保存并退出」或「丢弃并退出」，选择丢弃会删除当前未完成的 episode。
+
+落盘固定为 30fps；每 9000 帧（约 5 分钟）自动分段为 `segment_XXXXXX.*`，各类型按帧号对齐。`frames_index.csv` 记录逐帧时间戳，用于多传感器对齐。
+
+### 保存数据类型
+
+| 类型 | 文件格式 | 说明 |
+|------|---------|------|
+| `CALIBRATE_IMG` | `calibrate.png` | 静态标定图，保存在传感器目录根部 |
+| `RAW_IMG` / `WARPED_IMG` / `DIFF_IMG` / `MARKER_IMG` | `.mp4` | 图像按帧写入 mp4（mp4v 编码） |
+| `DEPTH_MAP` | `.npy` | float32 原始深度（含基线） |
+| `MARKER_ORIGIN_VECTOR` / `MARKER_CURRENT_VECTOR` / `MARKER_OFFSET_VECTOR` / `XYZ_VECTOR` / `FORCE6D_VECTOR` | `.npy` | 向量数据 |
+| `SLIP_STATE` | `.npy` | 滑移状态；1=CONTACT 2=INCIPIENT_SLIP 3=PARTIAL_SLIP 4=COMPLETE_SLIP 5=NO_OBJ 6=STEADY_HOLD，-1 表示本帧不可用 |
+
+### 保存目录结构
+
+```text
+<保存文件夹>/                        ← 面板中选择的目录
+└── episode_0/                      ← 每次「开始保存」自动递增
+    ├── frames_index.csv            ← 逐帧时间轴：frame, wall_time, <SN>_ms ...
+    ├── meta.json                   ← 任务 / 传感器 / 分段清单
+    └── <SN>/                       ← 每台传感器一个目录
+        ├── calibrate.png           ← 勾选 CALIBRATE_IMG 时保存
+        ├── warped_img/segment_000000.mp4
+        ├── raw_img/segment_000000.mp4
+        ├── diff_img/segment_000000.mp4
+        ├── marker_img/segment_000000.mp4
+        ├── depth_map/segment_000000.npy
+        ├── marker_origin_vector/segment_000000.npy
+        ├── marker_current_vector/segment_000000.npy
+        ├── marker_offset_vector/segment_000000.npy
+        ├── xyz_vector/segment_000000.npy
+        ├── force6d_vector/segment_000000.npy
+        └── slip_state/segment_000000.npy
+```
+
+仅勾选的类型才会生成对应目录 / 文件；无力模型的传感器不会生成 `force6d_vector/`，滑移检测不可用时不会生成 `slip_state/`。
+
+灵巧手手指↔SN 映射保存在 `capture_client/config/sensor_fingers.json`。
+
 ## Project Structure
 
 ```text
@@ -76,18 +127,29 @@ ViTai-Sensor-Desktop/
 ├── ViTaiViewer.spec            # 构建生成的 PyInstaller 配置
 ├── app/
 │   ├── __init__.py
-│   ├── styles.qss          # 全局样式
+│   ├── styles.qss              # 全局样式
 │   ├── build_info.py           # 自动生成的版本、分支及所选 SDK 信息
 │   ├── sdk.py                  # SDK 适配层，统一 pyvitaisdk / bcvts_gel 导入
-│   ├── main_window.py          # 主窗口、信号连接及采集生命周期
+│   ├── main_window.py          # 主窗口、页面导航及信号连接
+│   ├── sensor_categories.py    # 传感器类别定义
 │   ├── sensor_worker.py        # 传感器采集线程及力模型加载
+│   ├── capture_engine.py       # 数据录制引擎：episode 分段写盘、中英文案
+│   ├── capture_client/         # 录制数据根目录（可由 VITAI_DATA_DIR 覆盖）
+│   │   ├── data/               # 未指定保存文件夹时的默认录制输出
+│   │   └── config/
+│   │       └── sensor_fingers.json # 灵巧手手指↔SN 映射
 │   └── widgets/
 │       ├── __init__.py
+│       ├── home_page.py        # 首页：设备扫描与类别选择
+│       ├── viewer_page.py      # 查看器页面：布局、生命周期与录制退出确认
 │       ├── device_panel.py     # 设备控制、权重目录选择及配置保存
+│       ├── capture_config.py   # 右侧数据采集面板：存储设置、类型勾选、开始/停止保存
 │       ├── checkable_combo.py  # 支持多选的设备下拉框
 │       ├── multi_sensor_viewer.py # 多传感器图像布局
 │       ├── image_viewer.py     # 单传感器图像显示
-│       └── data_panel.py       # 力数据曲线及滑动状态
+│       ├── data_panel.py       # 力数据曲线及滑动状态
+│       ├── depth_3d_view.py    # 深度图 3D 显示
+│       └── point_cloud_view.py # 点云显示
 ├── wheel/                      # SDK 安装包，每个平台只保留一个待构建的 wheel
 │                               # 支持 pyvitaisdk-*、pyvitaisdk4bc-*、bcvts_gel-*
 ├── build/                      # PyInstaller 构建中间文件（构建时生成）
@@ -96,7 +158,7 @@ ViTai-Sensor-Desktop/
 │   └── settings.json           # exe 运行并保存设置时生成，记录权重目录
 ├── README.md                   # 中文说明
 ├── README_en.md                # 英文说明
-└── 1.1.0_image.png                   # 界面截图
+└── 1.1.0_image.png             # 界面截图
 ```
 
 源码运行时，`settings.json` 保存在项目根目录；打包后运行时，保存在可执行文件同目录。力模型放在用户选择的外部权重目录中。
