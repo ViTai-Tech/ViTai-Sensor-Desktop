@@ -166,7 +166,6 @@ ViTai-Sensor-Desktop/
 | Issue | Solution |
 |-------|----------|
 | Sensor not detected | Verify USB connection, click "Refresh" |
-| Choppy video | Default display rate is 30fps, adjust `display_freq` in `main_window.py` |
 | Build error `appdirs` | Already handled; ensure `build.py` includes `--hidden-import appdirs` |
 | NumPy version conflict after packaging | Ensure numpy < 2.0; pyvitaisdk depends on `numpy<=1.26.4` |
 

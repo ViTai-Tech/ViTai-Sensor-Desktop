@@ -170,7 +170,7 @@ ViTai-Sensor-Desktop/
 | 传感器未识别 | 确认 USB 已连接，点击「刷新」按钮 |
 | 打包报错 `appdirs` | 已处理，确保 `build.py` 中包含 `--hidden-import appdirs` |
 | 打包后 numpy 版本冲突 | 确保 numpy < 2.0，pyvitaisdk 依赖 `numpy<=1.26.4` |
-| 打包后运行慢 | 建议关闭 Defender 实时防护，因为防护开启的话，每个 DLL/PYD 从临时目录加载时都会被扫描，这会显著拖慢启动 |
+
 
 ## License
 
