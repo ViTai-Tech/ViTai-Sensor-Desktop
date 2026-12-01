@@ -240,8 +240,10 @@ class SensorWorker(QThread):
                     # print(merged)
                     self.data_ready.emit(dict(merged))
                     last_display_time = now
+                    # 统计实际推送到 UI 的帧数（受 display_freq 节流），
+                    # 与用户看到的画面刷新节奏一致，约等于 display_freq。
+                    frame_count += 1
 
-                frame_count += 1
                 elapsed = now - last_fps_time
                 if elapsed >= 1.0:
                     self.fps_updated.emit(frame_count / elapsed)

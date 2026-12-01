@@ -1,11 +1,13 @@
 import faulthandler
+import os
+import subprocess
 import sys
+import tempfile
+import traceback
 from pathlib import Path
 
 from PyQt6.QtGui import QColor, QFont, QPalette
 from PyQt6.QtWidgets import QApplication
-
-from app.main_window import MainWindow
 
 
 def _enable_crash_dump():
@@ -25,6 +27,85 @@ def _enable_crash_dump():
         _enable_crash_dump._stream = stream  # 保持文件句柄存活
     except OSError:
         faulthandler.enable(all_threads=True)
+
+
+class _StartupConsole:
+    """Windows 打包版启动时弹出的 cmd 读秒窗口，并通过标记文件接收结果。"""
+
+    def __init__(self, pid: int):
+        temp_dir = Path(tempfile.gettempdir())
+        self.ok_file = temp_dir / f"vitai_launcher_{pid}.ok"
+        self.fail_file = temp_dir / f"vitai_launcher_{pid}.fail"
+        self.bat_file = temp_dir / f"vitai_launcher_{pid}.bat"
+
+    def start(self):
+        batch = f"""@echo off
+title ViTaiViewer 启动中
+set "OK={self.ok_file}"
+set "FAIL={self.fail_file}"
+set /a n=0
+:loop
+set /a n+=1
+echo 正在启动 ViTaiViewer，已等待 %n% 秒...
+if %n% GTR 180 (
+    echo 启动超时，已等待超过 180 秒。
+    echo 程序可能未能正常启动。
+    pause
+    exit /b 2
+)
+if exist "%OK%" (
+    echo 启动成功。
+    ping -n 2 127.0.0.1 >nul 2>&1
+    exit /b 0
+)
+if exist "%FAIL%" (
+    echo.
+    echo 启动失败，原因如下：
+    echo ----------------------------------------
+    type "%FAIL%"
+    echo ----------------------------------------
+    echo.
+    pause
+    exit /b 1
+)
+ping -n 2 127.0.0.1 >nul 2>&1
+goto :loop
+"""
+        # 中文 Windows 的 cmd 默认使用 GBK，写 GBK 可避免中文乱码。
+        self.bat_file.write_text(batch, encoding="gbk")
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(self.bat_file)],
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        )
+
+    def notify_success(self):
+        try:
+            self.ok_file.write_text("ok", encoding="utf-8")
+        except OSError:
+            pass
+
+    def notify_failure(self, reason: str):
+        try:
+            self.fail_file.write_text(
+                reason,
+                encoding="gbk",
+                errors="replace",
+            )
+        except OSError:
+            pass
+
+
+def _start_startup_console():
+    """仅在 Windows 打包版中启动外部 cmd 读秒窗口。"""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return None
+    try:
+        launcher = _StartupConsole(os.getpid())
+        launcher.start()
+        return launcher
+    except Exception:
+        return None
+
 
 STYLES_PATH = Path(__file__).resolve().parent / "app" / "styles.qss"
 
@@ -88,15 +169,26 @@ def _create_app_font() -> QFont:
 
 
 def main():
-    _enable_crash_dump()
-    app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    app.setFont(_create_app_font())
-    _apply_dark_palette(app)
-    app.setStyleSheet(load_stylesheet())
+    launcher = _start_startup_console()
+    try:
+        _enable_crash_dump()
+        app = QApplication(sys.argv)
+        app.setStyle("Fusion")
+        app.setFont(_create_app_font())
+        _apply_dark_palette(app)
+        app.setStyleSheet(load_stylesheet())
 
-    window = MainWindow()
-    window.show()
+        from app.main_window import MainWindow
+
+        window = MainWindow()
+        window.show()
+
+        if launcher is not None:
+            launcher.notify_success()
+    except BaseException:
+        if launcher is not None:
+            launcher.notify_failure(traceback.format_exc())
+        raise
 
     sys.exit(app.exec())
 

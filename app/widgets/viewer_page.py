@@ -114,27 +114,8 @@ def _load_preview_fps_setting():
 
 
 def _resolve_preview_fps(n_sensors):
-    """根据配置 + 路数 + CPU 能力计算实际预览帧率。"""
-    cfg = _load_preview_fps_setting()
-    # 显式数字：直接作为帧率（夹在合理范围）
-    if isinstance(cfg, (int, float)) and not isinstance(cfg, bool):
-        return max(PREVIEW_FPS_MIN, min(PREVIEW_FPS_MAX, int(cfg)))
-    key = str(cfg).strip().lower()
-    if key in PREVIEW_FPS_PRESETS:
-        return PREVIEW_FPS_PRESETS[key]
-    if key != "auto":
-        # 非法配置按 auto 处理
-        key = "auto"
-
-    # auto：低配机器更保守，路数更多时进一步降频
-    cores = os.cpu_count() or LOW_CPU_CORES + 1
-    low_cpu = cores <= LOW_CPU_CORES
-    threshold = max(2, PREVIEW_FEW_THRESHOLD - 1) if low_cpu else PREVIEW_FEW_THRESHOLD
-    if n_sensors < threshold:
-        return PREVIEW_FPS_DEFAULT
-    if low_cpu and n_sensors >= threshold + 1:
-        return PREVIEW_FPS_LOW_CPU_MIN
-    return PREVIEW_FPS_CROWDED
+    """预览推送帧率：临时写死 30fps（忽略配置/路数/CPU 自适应，便于测试）。"""
+    return 30
 
 
 class ViewerPage(QWidget):

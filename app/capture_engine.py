@@ -495,7 +495,8 @@ def _next_episode_index(base_dir):
 # --------------------------------------------------------------------------- #
 # 分段写盘与采集
 # --------------------------------------------------------------------------- #
-SEGMENT_FRAMES = 9000   # 分段帧数（≈30fps × 5 分钟）；所有数据类型的段边界按帧号对齐
+SEGMENT_FRAMES = 9000   # 分段帧数（30fps × 5 分钟）；所有数据类型的段边界按帧号对齐
+RECORD_FPS = 30.0       # 落盘帧率：从高帧率出流抽帧到 30fps，视频播放速度 = 真实采集速度
 # 可勾选的保存类型：直接用 SDK 的 VTSDataType 名称，勾选集合 / 落盘目录 / 文案 key 均以此为准
 SAVE_TYPES = ("CALIBRATE_IMG", "WARPED_IMG", "RAW_IMG", "DEPTH_MAP", "DIFF_IMG", "MARKER_IMG",
               "MARKER_ORIGIN_VECTOR", "MARKER_CURRENT_VECTOR", "MARKER_OFFSET_VECTOR",
@@ -920,8 +921,8 @@ class DataCaptureWorker(QThread):
             BASE_DTS = (VTSDataType.TIME_STAMP,)
             statics = {}          # SN -> {"calibrate"}（首帧标定图，供 calibrate.png 使用）
             slip_bad = set()      # 请求 SLIP_STATE 失败过的 SN（该台本次出流不再请求 slip）
-            # 滚动帧率估计：只用最近若干帧的时间戳，避免「出流刚开始就录制」时
-            # 沿用初始值 30fps 导致视频被写成慢动作；也不受早期标定/预热拖慢影响。
+            # 滚动帧率估计：只用于出流预热判断与主线程 sleep 节奏调节；
+            # 视频落盘帧率固定为 RECORD_FPS（30fps），与设备原始出帧率解耦。
             frame_times = deque(maxlen=31)
             fps_est = 30.0
             scan_start_t = time.monotonic()
@@ -1040,7 +1041,7 @@ class DataCaptureWorker(QThread):
                     except VTSError as e:
                         self.status.emit(tr("cap_read_err", sn=sn, e=e))
 
-                # 滚动估计真实采集帧率（视频写盘 fps 用，避免慢动作）
+                # 滚动估计真实采集帧率（仅用于循环节奏，不用于视频写盘 fps）
                 if updated:
                     frame_times.append(time.monotonic())
                     if len(frame_times) >= 2:
@@ -1049,7 +1050,7 @@ class DataCaptureWorker(QThread):
                             fps_est = min(max((len(frame_times) - 1) / span, 5.0), 120.0)
 
                 # episode 状态机：「开始保存 / 停止保存」是录制的唯一驱动。
-                # 帧率估计稳定前先不建录制器，否则首段会沿用初始 30fps 被写成慢动作；
+                # 出流稳定前先不建录制器，避开首帧预热/标定抖动；
                 # 请求保留在 _episode_start，下一轮再启动。
                 if ep_start and rec is None:
                     # 至少采到 8 帧且出流满 0.5s，帧率估计才可靠（避开首帧预热/标定抖动）
@@ -1059,7 +1060,7 @@ class DataCaptureWorker(QThread):
                                 self._episode_start = True
                     else:
                         rec = self._begin_episode(sensors, sn_list, sensor_labels,
-                                                  force_models, slip_bad, statics, save, fps_est)
+                                                  force_models, slip_bad, statics, save)
                         if rec is not None:
                             with self._lock:
                                 self._recording = True
@@ -1079,16 +1080,25 @@ class DataCaptureWorker(QThread):
                     self.msleep(4)
                     continue
 
-                # 录制本帧：帧号即 frames_index 行号 == 各段内全局帧号
+                # 录制抽帧：渲染/出流保持设备原始帧率（UI 显示正常、不卡顿），
+                # 落盘按 RECORD_FPS 均匀取样。帧号即 frames_index 行号 == 各段内
+                # 全局帧号，所有类型共用同一帧号 => 仍逐帧对齐。
+                # 视频用 30fps 写入，帧数 / 30 = 真实采集时长，播放速度不变。
                 if rec is not None:
-                    idx = rec["next_frame"]
-                    for sn, r in rec["recorders"].items():
-                        r.enqueue(dict(frames.get(sn) or {}, idx=idx))
-                    wall = datetime.now()
-                    csv.writer(rec["index_f"]).writerow(
-                        [idx, wall.strftime("%Y-%m-%dT%H:%M:%S.%f")]
-                        + [int((frames.get(sn) or {}).get("ts") or 0) for sn in sn_list])
-                    rec["next_frame"] += 1
+                    now_mono = time.monotonic()
+                    if now_mono - rec["last_record_t"] >= 1.0 / RECORD_FPS:
+                        # 累积目标时刻推进，避免逐次 +间隔导致漂移（实际落盘变慢）
+                        if now_mono - rec["last_record_t"] > 2.0 / RECORD_FPS:
+                            rec["last_record_t"] = now_mono - 1.0 / RECORD_FPS
+                        rec["last_record_t"] += 1.0 / RECORD_FPS
+                        idx = rec["next_frame"]
+                        for sn, r in rec["recorders"].items():
+                            r.enqueue(dict(frames.get(sn) or {}, idx=idx))
+                        wall = datetime.now()
+                        csv.writer(rec["index_f"]).writerow(
+                            [idx, wall.strftime("%Y-%m-%dT%H:%M:%S.%f")]
+                            + [int((frames.get(sn) or {}).get("ts") or 0) for sn in sn_list])
+                        rec["next_frame"] += 1
 
                 self.msleep(0 if fps_est >= 60 else 1)
         except Exception as e:  # noqa: BLE001 让异常原因可见，而不是静默结束线程
@@ -1125,7 +1135,7 @@ class DataCaptureWorker(QThread):
 
     # -- episode 录制会话 --
     def _begin_episode(self, sensors, sn_list, sensor_labels, force_models, slip_bad, statics,
-                       save, fps_est):
+                       save):
         spec = self._spec or {}
         task = _sanitize_name(spec.get("task"), "unnamed")
         save = set(save)
@@ -1151,7 +1161,7 @@ class DataCaptureWorker(QThread):
                 ssave.discard("FORCE6D_VECTOR")   # 无力模型：该台不落地 6 维力
             if sn in slip_bad:
                 ssave.discard("SLIP_STATE")      # 该台 SLIP_STATE 请求不通：不落地 slip
-            recorders[sn] = SegmentRecorder(episode_dir, sn, ssave, fps_est)
+            recorders[sn] = SegmentRecorder(episode_dir, sn, ssave, RECORD_FPS)
 
         # 静态标定图 calibrate.png：仅当勾选 CALIBRATE_IMG 时保存（严格按选择）。
         # 取图顺序：首帧静态图 statics -> 最近帧缓存 -> 即时向传感器取一张，
@@ -1201,6 +1211,7 @@ class DataCaptureWorker(QThread):
             "recorders": recorders,
             "index_f": index_f,
             "next_frame": 0,
+            "last_record_t": time.monotonic() - 1.0 / RECORD_FPS,  # 首帧立即落盘
             "describe": episode_dir,
             "calib_status": calib_status if "CALIBRATE_IMG" in save else None,
         }
@@ -1228,6 +1239,7 @@ class DataCaptureWorker(QThread):
                 "sensor_count": len(rec["sensors"]),
                 "save_types": sorted(rec["save"]),
                 "segment_frames": SEGMENT_FRAMES,
+                "record_fps": RECORD_FPS,
                 "frames": rec["next_frame"],
             },
             "sensors": sensors_meta,
