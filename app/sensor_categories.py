@@ -19,7 +19,7 @@ SENSOR_CATEGORIES = [
         "prefixes": ["GF515","WTUVL"],
         "color": "#60a5fa",
         "badge": "手",
-        "image": "hand.png",
+        "image": "hand.jpeg",
         "features": [
             "多指触觉实时成像",
             "六维力 (Fx/Fy/Fz/Mx/My/Mz) 估计",

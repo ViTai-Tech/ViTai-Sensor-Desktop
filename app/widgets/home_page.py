@@ -46,7 +46,7 @@ class _CategoryCard(QFrame):
         v.setSpacing(14)
         v.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        # 产品图（hand.png / 225.png），缺失时退回文字徽标
+        # 产品图（hand.jpeg / 225.png），缺失时退回文字徽标
         image_path = IMAGES_DIR / c["image"] if c.get("image") else None
         if image_path and image_path.exists():
             pix = QPixmap(str(image_path))
