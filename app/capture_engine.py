@@ -1422,6 +1422,10 @@ class FingerAssignWidget(QWidget):
         if not isinstance(cfg, dict):
             return False, tr("cfg_format_err")
 
+        # 先清空现有映射，确保导入结果完全由 JSON 决定，避免旧配置残留
+        for lbl in self._desired:
+            self._desired[lbl] = None
+
         applied = 0
         for hand in HANDS:
             hcfg = cfg.get(hand)
