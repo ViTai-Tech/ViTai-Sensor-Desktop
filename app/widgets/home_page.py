@@ -185,7 +185,7 @@ class HomePage(QWidget):
         header.addStretch(1)
         root.addLayout(header)
 
-        title = QLabel("ViTai视触觉传感器查看器")
+        title = QLabel("ViTai视触觉工作台")
         title.setObjectName("HomeTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(title)

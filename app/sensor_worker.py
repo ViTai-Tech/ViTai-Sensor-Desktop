@@ -1,5 +1,6 @@
 import os
 import threading
+import time
 
 from PyQt6.QtCore import QThread, pyqtSignal
 from app.sdk import VTSensor, VTSensorType, VTSDataType, VTSError
@@ -13,6 +14,9 @@ _OPEN_LOCK = threading.Lock()
 
 # SDK 的 VTS-5004：取不到新帧（传感器拔掉 / 采集线程被长时间抢占）。
 _NO_FRAME_ERROR_CODE = 5004
+
+# 超过该时间未收到新帧即视为未出流（开始保存前的连接校验用）。
+_STREAM_STALE_SEC = 2.0
 
 
 def _is_no_frame_error(exc):
@@ -122,6 +126,7 @@ class SensorWorker(QThread):
         # 最新一帧合并数据：供数据采集线程复用同一台设备（不再二次打开相机）
         self._latest = {}
         self._latest_lock = threading.Lock()
+        self._last_data_ts = 0.0  # 最近一次成功取到数据的时间（单调递增时钟）
 
     def run(self):
         try:
@@ -174,8 +179,6 @@ class SensorWorker(QThread):
                 return
             self.sensor_info.emit(str(self._vtsensor.sensor_type.value))
             self.connected.emit()
-
-            import time
 
             frame_count = 0
             last_fps_time = time.time()
@@ -235,15 +238,14 @@ class SensorWorker(QThread):
 
                 with self._latest_lock:
                     self._latest = dict(merged)
+                    self._last_data_ts = time.monotonic()
 
                 if now - last_display_time >= self._display_interval:
                     # print(merged)
                     self.data_ready.emit(dict(merged))
                     last_display_time = now
-                    # 统计实际推送到 UI 的帧数（受 display_freq 节流），
-                    # 与用户看到的画面刷新节奏一致，约等于 display_freq。
-                    frame_count += 1
 
+                frame_count += 1
                 elapsed = now - last_fps_time
                 if elapsed >= 1.0:
                     self.fps_updated.emit(frame_count / elapsed)
@@ -267,6 +269,16 @@ class SensorWorker(QThread):
         """
         with self._latest_lock:
             return dict(self._latest)
+
+    def has_streaming_data(self, max_age=_STREAM_STALE_SEC):
+        """是否连接成功且近期持续有数据出流。
+
+        打开/标定完成前没有帧，掉线或无信号后时间戳停止刷新；两种情况都
+        视为未连接成功，供「开始保存」前的逐路校验使用。
+        """
+        with self._latest_lock:
+            return (self._running and self._last_data_ts > 0
+                    and time.monotonic() - self._last_data_ts <= max_age)
 
     def stop(self):
         self._stop_requested = True

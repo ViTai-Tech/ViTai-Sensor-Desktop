@@ -153,6 +153,8 @@ class CaptureConfigWidget(QWidget):
         # 此时退回扫描列表，保证本组件脱离宿主仍可独立使用。
         self._rendering_sns_cb = None
         self._rendering_streaming = None
+        # 逐路出流状态提供者：{sn: 是否连接成功且近期有数据}，用于开始保存前校验
+        self._sensor_streaming_cb = None
         # 渲染线程 worker 表提供者：采集复用同一台设备，避免二次开相机
         self._sensor_workers_cb = None
         self._hand_device = False  # 当前设备是否均为灵巧手（决定是否显示手指标定）
@@ -343,6 +345,14 @@ class CaptureConfigWidget(QWidget):
         """
         self._rendering_sns_cb = cb
 
+    def set_sensor_streaming_provider(self, cb):
+        """注入回调，返回 {sn: bool}：已连接传感器是否连接成功且正在出流。
+
+        与「正在出流的 SN 列表」不同，这里包含所有已连接传感器，未连接成功
+        的那几台也会被列出（值为 False），供「开始保存」前逐路校验。
+        """
+        self._sensor_streaming_cb = cb
+
     def set_rendering_streaming(self, on):
         """宿主通知渲染线程出流状态变化（SensorWorker 启动/停止）。"""
         self._rendering_streaming = bool(on)
@@ -380,6 +390,16 @@ class CaptureConfigWidget(QWidget):
         except Exception:
             return []
 
+    def _not_streaming_sns(self):
+        """已连接但尚未成功出流的 SN（连接中 / 连接失败 / 无信号）。"""
+        if self._sensor_streaming_cb is None:
+            return []
+        try:
+            status = self._sensor_streaming_cb() or {}
+        except Exception:
+            return []
+        return [sn for sn, ok in status.items() if not ok]
+
     def _streaming_active(self):
         """外侧渲染线程是否在出流（决定「开始保存」能否点击）。
 
@@ -416,7 +436,7 @@ class CaptureConfigWidget(QWidget):
         self._recalibrate()
 
     def _start(self):
-        # 防重入：整个启动流程（含下面的基线确认弹窗）期间只允许一次。
+        # 防重入：整个启动流程（含设备校验与线程启动）期间只允许一次。
         if self._starting or (self._worker is not None and self._worker.isRunning()):
             return
         self._starting = True
@@ -432,11 +452,6 @@ class CaptureConfigWidget(QWidget):
                 labels = self._finger_widget.labels_for(sensors_sn)
             else:
                 labels = list(sensors_sn)
-            # 基线保护：标定与首帧基线要求传感器处于无按压状态，开始前显式确认
-            ans = QMessageBox.question(self, tr("baseline_confirm_title"),
-                                       tr("baseline_confirm_msg"))
-            if ans != QMessageBox.StandardButton.Yes:
-                return
             if self._hand_device:
                 self._finger_widget.save_config()
             # 复用渲染线程已打开的设备（同一台相机不能并发打开）
@@ -515,6 +530,13 @@ class CaptureConfigWidget(QWidget):
 
     # -- episode 录制动作 --
     def _seg_start(self):
+        # 先逐路校验：已连接的传感器必须全部有数据出流（连接成功）
+        not_streaming = self._not_streaming_sns()
+        if not_streaming:
+            QMessageBox.warning(
+                self, tr("stream_check_title"),
+                tr("stream_check_msg", sns="、".join(str(sn) for sn in not_streaming)))
+            return
         if not self._streaming_active():
             return
         if not self.folder_edit.text().strip():
@@ -525,7 +547,7 @@ class CaptureConfigWidget(QWidget):
             QMessageBox.warning(self, tr("start_no_type_title"),
                                 tr("start_no_type_msg"))
             return
-        # 外设有出流即可保存：采集线程尚未启动时按需拉起（含基线确认）
+        # 外设有出流即可保存：采集线程尚未启动时按需拉起（出流已校验通过）
         if self._worker is None or not self._worker.isRunning():
             self._start()
             if self._worker is None or not self._worker.isRunning():

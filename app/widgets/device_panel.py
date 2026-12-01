@@ -140,7 +140,7 @@ class DevicePanel(QWidget):
         self.calib_btn = QPushButton("校准")
         self.calib_btn.setObjectName("GhostBtn")
         self.calib_btn.setEnabled(False)
-        self.calib_btn.clicked.connect(self.calibrate_request.emit)
+        self.calib_btn.clicked.connect(self._on_calibrate)
         layout.addWidget(self.calib_btn)
 
         self.start_btn = QPushButton("开始")
@@ -326,6 +326,16 @@ class DevicePanel(QWidget):
         self.on_shown()
         self._update_buttons()
         self.stop_request.emit()
+
+    def _on_calibrate(self):
+        # 校准前显式提醒：传感器被按压会导致校准结果错误
+        ans = QMessageBox.question(
+            self, "校准提示",
+            "请确保当前传感器未被按压，是否继续？"
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.calibrate_request.emit()
 
     def on_worker_connected(self):
         self._connected = True

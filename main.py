@@ -40,13 +40,13 @@ class _StartupConsole:
 
     def start(self):
         batch = f"""@echo off
-title ViTaiViewer 启动中
+title ViTaiStudio 启动中
 set "OK={self.ok_file}"
 set "FAIL={self.fail_file}"
 set /a n=0
 :loop
 set /a n+=1
-echo 正在启动 ViTaiViewer，已等待 %n% 秒...
+echo 正在启动 ViTaiStudio，已等待 %n% 秒...
 if %n% GTR 180 (
     echo 启动超时，已等待超过 180 秒。
     echo 程序可能未能正常启动。

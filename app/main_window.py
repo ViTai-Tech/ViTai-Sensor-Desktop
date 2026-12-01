@@ -17,7 +17,7 @@ class MainWindow(QMainWindow):
 
         # 原生系统窗口标题
         self.setWindowTitle(
-            f"ViTai 视触觉传感器查看器 | Version: {APP_VERSION}"
+            f"ViTai 视触觉工作台 | Version: {APP_VERSION}"
         )
 
         self.setMinimumSize(1100, 700)

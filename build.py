@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build script for ViTaiViewer - auto-detects Windows/Linux."""
+"""Build script for ViTaiStudio - auto-detects Windows/Linux."""
 
 import importlib.util
 import re
@@ -278,7 +278,7 @@ def build_exe(wheel, app_version):
     sdk_distribution, sdk_module = get_sdk_names(wheel)
     excluded_sdk = "pyvitaisdk" if sdk_module == "bcvts_gel" else "bcvts_gel"
     sep = ";" if sys.platform == "win32" else ":"
-    name = f"ViTaiViewer-{app_version}"
+    name = f"ViTaiStudio-{app_version}"
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -379,11 +379,11 @@ def main():
     print("[4/4] Build complete!")
 
     exe_name = (
-        f"ViTaiViewer-{app_version}.exe"
+        f"ViTaiStudio-{app_version}.exe"
         if sys.platform == "win32"
-        else f"ViTaiViewer-{app_version}"
+        else f"ViTaiStudio-{app_version}"
     )
-    output_dir = dist / f"ViTaiViewer-{app_version}"
+    output_dir = dist / f"ViTaiStudio-{app_version}"
 
     print(f"      Output: {output_dir / exe_name}")
     print(f"      Distribute the whole directory: {output_dir}")

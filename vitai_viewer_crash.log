@@ -3,3 +3,19 @@ Windows fatal exception: code 0x8001010d
 Current thread 0x00006e9c (most recent call first):
   File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 113 in main
   File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 117 in <module>
+Windows fatal exception: code 0x8001010d
+
+Current thread 0x000051dc (most recent call first):
+  File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 193 in main
+  File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 197 in <module>
+Windows fatal exception: code 0x8001010d
+
+Thread 0x00007f8c (most recent call first):
+  File "C:\Users\vitai\.workbuddy\binaries\python\versions\3.13.12\Lib\site-packages\win32com\client\util.py", line 65 in __GetIndex
+  File "C:\Users\vitai\.workbuddy\binaries\python\versions\3.13.12\Lib\site-packages\win32com\client\util.py", line 42 in __getitem__
+  File "C:\Users\vitai\.workbuddy\binaries\python\versions\3.13.12\Lib\site-packages\win32com\client\dynamic.py", line 312 in __getitem__
+  File "C:\workspace\ViTai-Sensor-Desktop\app\widgets\device_panel.py", line 30 in run
+
+Current thread 0x000055f4 (most recent call first):
+  File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 193 in main
+  File "C:\workspace\ViTai-Sensor-Desktop\main.py", line 197 in <module>

@@ -114,8 +114,27 @@ def _load_preview_fps_setting():
 
 
 def _resolve_preview_fps(n_sensors):
-    """预览推送帧率：临时写死 30fps（忽略配置/路数/CPU 自适应，便于测试）。"""
-    return 30
+    """根据配置 + 路数 + CPU 能力计算实际预览帧率。"""
+    cfg = _load_preview_fps_setting()
+    # 显式数字：直接作为帧率（夹在合理范围）
+    if isinstance(cfg, (int, float)) and not isinstance(cfg, bool):
+        return max(PREVIEW_FPS_MIN, min(PREVIEW_FPS_MAX, int(cfg)))
+    key = str(cfg).strip().lower()
+    if key in PREVIEW_FPS_PRESETS:
+        return PREVIEW_FPS_PRESETS[key]
+    if key != "auto":
+        # 非法配置按 auto 处理
+        key = "auto"
+
+    # auto：低配机器更保守，路数更多时进一步降频
+    cores = os.cpu_count() or LOW_CPU_CORES + 1
+    low_cpu = cores <= LOW_CPU_CORES
+    threshold = max(2, PREVIEW_FEW_THRESHOLD - 1) if low_cpu else PREVIEW_FEW_THRESHOLD
+    if n_sensors < threshold:
+        return PREVIEW_FPS_DEFAULT
+    if low_cpu and n_sensors >= threshold + 1:
+        return PREVIEW_FPS_LOW_CPU_MIN
+    return PREVIEW_FPS_CROWDED
 
 
 class ViewerPage(QWidget):
@@ -169,6 +188,9 @@ class ViewerPage(QWidget):
         self.capture_panel = CaptureConfigWidget()
         # 出流校验以渲染线程为准：把当前 SensorWorker 的出流 SN 注入采集面板
         self.capture_panel.set_rendering_sns_provider(self._rendering_sns)
+        # 逐路出流状态：供「开始保存」前校验已连接传感器是否全部连接成功
+        self.capture_panel.set_sensor_streaming_provider(
+            self._sensor_streaming_status)
         # 采集复用渲染线程已打开的设备（同一台相机不能并发打开）
         self.capture_panel.set_sensor_workers_provider(
             self._sensor_workers_for_capture)
@@ -259,6 +281,19 @@ class ViewerPage(QWidget):
     def _rendering_sns(self):
         """渲染线程（SensorWorker）当前正在出流的 SN 列表。"""
         return [sn for sn, worker in self._workers.items() if worker.isRunning()]
+
+    def _sensor_streaming_status(self):
+        """已连接传感器的出流状态：{sn: 是否连接成功且近期有数据}。
+
+        以用户点「连接」时的配置为准：worker 尚未打开/标定完成、已报错退出
+        或近期无新帧的 SN 都会记为 False，即使 isRunning() 仍为 True。
+        """
+        status = {}
+        for config in self._configs:
+            sn = config.SN
+            worker = self._workers.get(sn)
+            status[sn] = bool(worker is not None and worker.has_streaming_data())
+        return status
 
     def streaming_sns(self):
         """对外暴露正在出流（独占相机）的 SN 列表，供首页设备计数兜底。"""

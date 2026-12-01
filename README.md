@@ -1,6 +1,6 @@
-# ViTai Sensor Viewer
+# ViTaiStudio
 
-ViTai 视触觉传感器桌面查看器，基于 PyQt6 构建，支持实时查看传感器图像数据、力数据及滑动检测状态。
+ViTai视触觉工作台，基于 PyQt6 构建，支持实时查看传感器图像数据、力数据及滑动检测状态。
 
 ## Features
 
@@ -83,7 +83,7 @@ BC_20260529_mini/
 4. **任务录制** — 点击「开始保存」录制一个 episode，点击「停止保存」结束并写盘。同一文件夹下多次录制会自动编号 `episode_0`、`episode_1` …
 5. 也可按 `q` / `Esc` 停止；返回首页时会询问「保存并退出」或「丢弃并退出」，选择丢弃会删除当前未完成的 episode。
 
-落盘固定为 30fps；每 9000 帧（约 5 分钟）自动分段为 `segment_XXXXXX.*`，各类型按帧号对齐。`frames_index.csv` 记录逐帧时间戳，用于多传感器对齐。
+每 9000 帧 自动分段为 `segment_XXXXXX.*`，各类型按帧号对齐。`frames_index.csv` 记录逐帧时间戳，用于多传感器对齐。
 
 ### 保存数据类型
 
@@ -91,7 +91,7 @@ BC_20260529_mini/
 |------|---------|------|
 | `CALIBRATE_IMG` | `calibrate.png` | 静态标定图，保存在传感器目录根部 |
 | `RAW_IMG` / `WARPED_IMG` / `DIFF_IMG` / `MARKER_IMG` | `.mp4` | 图像按帧写入 mp4（mp4v 编码） |
-| `DEPTH_MAP` | `.npy` | float32 原始深度（含基线） |
+| `DEPTH_MAP` | `.npy` | float32 原始深度 |
 | `MARKER_ORIGIN_VECTOR` / `MARKER_CURRENT_VECTOR` / `MARKER_OFFSET_VECTOR` / `XYZ_VECTOR` / `FORCE6D_VECTOR` | `.npy` | 向量数据 |
 | `SLIP_STATE` | `.npy` | 滑移状态；1=CONTACT 2=INCIPIENT_SLIP 3=PARTIAL_SLIP 4=COMPLETE_SLIP 5=NO_OBJ 6=STEADY_HOLD，-1 表示本帧不可用 |
 
@@ -128,7 +128,7 @@ ViTai-Sensor-Desktop/
 ├── main.py                     # 程序入口
 ├── build.py                    # 选择并安装 SDK、生成构建信息、调用 PyInstaller 打包
 ├── requirements.txt            # Python 依赖（含 PyInstaller）
-├── ViTaiViewer.spec            # 构建生成的 PyInstaller 配置
+├── ViTaiStudio.spec            # 构建生成的 PyInstaller 配置
 ├── app/
 │   ├── __init__.py
 │   ├── styles.qss              # 全局样式
@@ -158,7 +158,7 @@ ViTai-Sensor-Desktop/
 │                               # 支持 pyvitaisdk-*、pyvitaisdk4bc-*、bcvts_gel-*
 ├── build/                      # PyInstaller 构建中间文件（构建时生成）
 ├── dist/                       # 打包输出目录（构建时生成）
-│   ├── ViTaiViewer.exe         # Windows 可执行程序；Linux 输出为 ViTaiViewer
+│   ├── ViTaiStudio.exe         # Windows 可执行程序；Linux 输出为 ViTaiStudio
 │   └── settings.json           # exe 运行并保存设置时生成，记录权重目录
 ├── README.md                   # 中文说明
 ├── README_en.md                # 英文说明

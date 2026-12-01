@@ -1,4 +1,4 @@
-# ViTai Sensor Viewer
+# ViTaiStudio
 
 A desktop viewer for ViTai vision-based tactile sensors, built with PyQt6. Supports real-time image preview, force data visualization, and slip detection.
 
@@ -79,7 +79,7 @@ Once inside any sensor category page, the always-visible **Data Capture** panel 
 4. **Task Recording** — click "Start Saving" to record one episode, then "Stop Saving" to finish and flush. Repeated recordings in the same folder are numbered automatically: `episode_0`, `episode_1`, …
 5. You can also press `q` / `Esc` to stop. When returning to the home page you will be asked to "Save & Exit" or "Discard & Exit"; discarding deletes the unfinished episode.
 
-Recording is fixed at 30 fps; every 9,000 frames (~5 minutes) a new `segment_XXXXXX.*` is started, with all data types aligned by frame number. `frames_index.csv` records per-frame timestamps for multi-sensor alignment.
+every 9,000 frames a new `segment_XXXXXX.*` is started, with all data types aligned by frame number. `frames_index.csv` records per-frame timestamps for multi-sensor alignment.
 
 ### Saved Data Types
 
@@ -124,7 +124,7 @@ ViTai-Sensor-Desktop/
 ├── main.py                     # Entry point
 ├── build.py                    # Select & install SDK, generate build info, run PyInstaller
 ├── requirements.txt            # Python dependencies (incl. PyInstaller)
-├── ViTaiViewer.spec            # Generated PyInstaller spec
+├── ViTaiStudio.spec            # Generated PyInstaller spec
 ├── app/
 │   ├── __init__.py
 │   ├── styles.qss              # Global stylesheet
@@ -154,7 +154,7 @@ ViTai-Sensor-Desktop/
 │                               # pyvitaisdk-*, pyvitaisdk4bc-*, bcvts_gel-*
 ├── build/                      # PyInstaller intermediates (generated)
 ├── dist/                       # Packaging output (generated)
-│   ├── ViTaiViewer.exe         # Windows executable; Linux outputs ViTaiViewer
+│   ├── ViTaiStudio.exe         # Windows executable; Linux outputs ViTaiStudio
 │   └── settings.json           # Generated at runtime; stores the weight folder
 ├── README.md                   # Chinese documentation
 ├── README_en.md                # English documentation
