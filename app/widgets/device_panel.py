@@ -329,12 +329,10 @@ class DevicePanel(QWidget):
 
     def _on_calibrate(self):
         # 校准前显式提醒：传感器被按压会导致校准结果错误
-        ans = QMessageBox.question(
+        QMessageBox.information(
             self, "校准提示",
-            "请确保当前传感器未被按压，是否继续？"
+            "请确保当前传感器未被按压"
         )
-        if ans != QMessageBox.StandardButton.Yes:
-            return
         self.calibrate_request.emit()
 
     def on_worker_connected(self):
