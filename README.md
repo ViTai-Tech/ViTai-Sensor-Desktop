@@ -46,6 +46,10 @@ python build.py
 
 打包后的可执行文件在 `dist/` 目录下。
 
+> 特别注意的是，Windows 打包后首次打开 exe 文件会比较慢，大约需要 30 秒；后续打开就会秒开。
+
+
+
 ## 使用步骤
 
 ![screenshot](1.1.0_image.png)
