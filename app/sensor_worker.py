@@ -102,6 +102,7 @@ class SensorWorker(QThread):
     disconnected = pyqtSignal()
     no_signal = pyqtSignal()  # 无新帧（VTS-5004 / 传感器拔掉），对应行应显示“无信号”
     weight_status = pyqtSignal(bool, str)
+    calibrated = pyqtSignal()  # 重新校准完成：遮层需要按下一帧重算一次
 
     def __init__(self, config, marker_size=9, marker_offsets=None, weight_dir=None,
                  display_freq=15, heavy_freq=30, parent=None):
@@ -191,6 +192,7 @@ class SensorWorker(QThread):
                 if self._do_calibrate:
                     self._vtsensor.calibrate()
                     self._do_calibrate = False
+                    self.calibrated.emit()
                     merged = {}
                     last_heavy_time = 0.0
                     continue
@@ -257,9 +259,17 @@ class SensorWorker(QThread):
         except Exception as e:
             self.error_occurred.emit(str(e), "")
         finally:
-            if self._vtsensor:
-                self._vtsensor.release()
+            # 先清状态：release() 在拔线/掉流时可能抛 VTS-5004（No new frame within），
+            # 不能让它覆盖 run() 中已处理的错误，也不能阻止 disconnected 信号。
             self._running = False
+            sensor = self._vtsensor
+            self._vtsensor = None
+            if sensor is not None:
+                try:
+                    sensor.release()
+                except Exception as e:  # noqa: BLE001 清理失败不影响线程退出
+                    if not _is_no_frame_error(e):
+                        print(f"[SensorWorker] release failed: {e}")
             self.disconnected.emit()
 
     def latest_data(self):

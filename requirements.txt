@@ -8,7 +8,7 @@ moderngl>=5.10
 PySide6-Essentials>=6.6
 
 # WTUVL WARPED_IMG 分割叠加（app/warped_img_mask.py，test4.md）
-torch
+torch<=2.15.0
 onnxruntime-gpu==1.23
 ultralytics
 # onnxruntime-gpu 1.23 在 Linux 上需要 CUDA 12 运行库；Windows 版本自带 DLL，无需安装

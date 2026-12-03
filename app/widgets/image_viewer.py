@@ -93,8 +93,11 @@ class ImageLabel(QLabel):
         if self._orient_fix:
             img_array = _fix_orientation(img_array)
 
+        was_loading = self._loading
         self._loading = False
-        self.setStyleSheet(_IMG_IDLE_STYLE)
+        # 每帧重复设置相同 stylesheet 会触发无谓重绘，只在退出加载态时更新。
+        if was_loading:
+            self.setStyleSheet(_IMG_IDLE_STYLE)
 
         if len(img_array.shape) == 2:
             img = img_array.copy()

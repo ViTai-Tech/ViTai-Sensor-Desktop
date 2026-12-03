@@ -1,3 +1,5 @@
+import threading
+
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -9,8 +11,7 @@ from PyQt6.QtWidgets import (
     QScrollBar,
     QCheckBox,
 )
-# pyqtSignal 仅用于 3D 切换表头，已随 3D 一起注释掉
-from PyQt6.QtCore import Qt  # , pyqtSignal
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QFont
 
 from app.widgets.image_viewer import ImageLabel
@@ -24,6 +25,70 @@ from app.sdk import VTSDataType
 # 仅 3D 点云位移计算用到，已随 3D 一起注释掉
 # import numpy as np
 
+
+class _WarpedMaskThread(QThread):
+    """WTUVL 遮层计算线程：只在连接后 / 校准后第一帧各算一次。
+
+    算出的 mask 会缓存复用，后续帧只在 GUI 线程做一次廉价的像素叠加。
+    """
+
+    mask_ready = pyqtSignal(int, object)
+
+    def __init__(self, onnx_path=None):
+        super().__init__()
+        self._onnx_path = onnx_path
+        self._running = True
+        self._lock = threading.Lock()
+        self._pending = None   # (seq, img)
+        self._seq = 0
+
+    def request_mask(self, img):
+        if img is None:
+            return
+        try:
+            frame = img.copy()
+        except Exception:
+            return
+        with self._lock:
+            if not self._running:
+                return
+            self._seq += 1
+            # 只保留最新请求，避免校准期间排队多次推理。
+            self._pending = (self._seq, frame)
+
+    def clear(self):
+        with self._lock:
+            self._pending = None
+
+    def snapshot_seq(self):
+        with self._lock:
+            return self._seq
+
+    def stop(self):
+        self._running = False
+        self.clear()
+        self.requestInterruption()
+
+    def run(self):
+        while self._running and not self.isInterruptionRequested():
+            with self._lock:
+                item = self._pending
+                self._pending = None
+            if item is None:
+                self.msleep(10)
+                continue
+
+            seq, img = item
+            try:
+                from app.warped_img_mask import generate_warped_mask
+
+                mask = generate_warped_mask(img, onnx_path=self._onnx_path)
+            except Exception as exc:
+                print(f"[warped mask] 遮层计算失败，保留原图: {exc}")
+                mask = None
+            self.mask_ready.emit(seq, mask)
+
+
 class SensorRowWidget(QFrame):
     """单个传感器的显示行：名称 + 原图(力叠加在左上角) + 深度图 + 标记点 + 折线图，全部在同一行。"""
 
@@ -32,6 +97,18 @@ class SensorRowWidget(QFrame):
         self.sn = sn
         self.setObjectName("SensorRow")
         self._setup_ui()
+
+        self._mask_thread = None
+        self._mask_epoch = 0
+        self._mask_requested = False
+        self._mask_unavailable = False
+        self._cached_mask = None
+        self._latest_img = None
+        if self.sn.upper().startswith("WTUVL"):
+            self._mask_thread = _WarpedMaskThread(self._warped_mask_model_path())
+            self._mask_thread.mask_ready.connect(self._on_mask_ready)
+            self._mask_thread.finished.connect(self._mask_thread.deleteLater)
+            self._mask_thread.start()
 
     def _setup_ui(self):
         # 整体行：名称列 tag 下方放帧率与滑动状态，其余为名称 + 图像 + 波形
@@ -178,11 +255,14 @@ class SensorRowWidget(QFrame):
         return w
 
     def set_loading(self, loading):
+        if loading:
+            self.invalidate_overlay_mask()
         for view in (self.raw_view, self.depth_view, self.marker_view):
             view.set_loading(loading)
 
     def set_no_signal(self):
         """无新帧：清空画面与状态，显式显示“无信号”而不是停留在最后一帧。"""
+        self.invalidate_overlay_mask()
         for view in (self.raw_view, self.depth_view, self.marker_view):
             view.set_no_signal()
         self.fps_label.setText("无信号")
@@ -215,25 +295,55 @@ class SensorRowWidget(QFrame):
         except Exception:
             return None
 
-    def _overlay_warped_img(self, img):
-        """WTUVL 系列：按 SN 选分割模型生成叠加图；不可用时回退原图。"""
-        try:
-            from app.warped_img_mask import overlay_warped_img
+    def invalidate_overlay_mask(self):
+        """连接、断流或校准后清空遮层，下一帧只重新计算一次。"""
+        self._cached_mask = None
+        self._mask_requested = False
+        self._mask_unavailable = False
+        self._latest_img = None
+        if self._mask_thread is not None:
+            self._mask_epoch = self._mask_thread.snapshot_seq()
+            self._mask_thread.clear()
+        else:
+            self._mask_epoch += 1
 
-            onnx_path = self._warped_mask_model_path()
-            if onnx_path is None:
-                return overlay_warped_img(img)
-            return overlay_warped_img(img, onnx_path=onnx_path)
-        except Exception:
-            return img
+    def _on_mask_ready(self, seq, mask):
+        if seq <= self._mask_epoch:
+            return
+        self._mask_requested = False
+        pending = self._latest_img
+        self._latest_img = None
+        if mask is not None:
+            self._cached_mask = mask
+            if pending is not None:
+                self.raw_view.set_image(self._apply_mask(pending, mask))
+        else:
+            # 模型不可用时不逐帧重试，等下次连接/校准再算。
+            self._mask_unavailable = True
+            if pending is not None:
+                self.raw_view.set_image(pending)
+
+    def _apply_mask(self, img, mask):
+        from app.warped_img_mask import apply_warped_mask
+
+        return apply_warped_mask(img, mask)
 
     def update_data(self, data):
         # print("UPDATE_DATA", data)
         if VTSDataType.WARPED_IMG in data:
             img = data[VTSDataType.WARPED_IMG]
-            if self.sn.upper().startswith("WTUVL"):
-                img = self._overlay_warped_img(img)
-            self.raw_view.set_image(img)
+            if self._mask_thread is not None and self._cached_mask is not None:
+                # 遮层只算一次，之后每帧只做廉价的像素叠加。
+                self.raw_view.set_image(self._apply_mask(img, self._cached_mask))
+            else:
+                if self._mask_thread is not None and img is not None:
+                    if not self._mask_requested and not self._mask_unavailable:
+                        self._latest_img = img.copy()
+                        self._mask_requested = True
+                        self._mask_thread.request_mask(self._latest_img)
+                    elif self._mask_requested:
+                        self._latest_img = img.copy()
+                self.raw_view.set_image(img)
         if VTSDataType.DEPTH_MAP in data:
             self.depth_view.set_depth(data[VTSDataType.DEPTH_MAP])
         if VTSDataType.MARKER_IMG in data:
@@ -290,6 +400,15 @@ class SensorRowWidget(QFrame):
             self.fps_label.setText(f"帧率: {fps:.1f}")
 
     def release_resources(self):
+        thread = getattr(self, "_mask_thread", None)
+        if thread is not None:
+            self.invalidate_overlay_mask()
+            try:
+                thread.mask_ready.disconnect(self._on_mask_ready)
+            except Exception:
+                pass
+            thread.stop()
+            self._mask_thread = None
         depth_view = getattr(self, "depth_view", None)
         if depth_view is not None and hasattr(depth_view, "release_resources"):
             depth_view.release_resources()
@@ -521,6 +640,12 @@ class MultiSensorViewer(QWidget):
         row = self._rows.get(sn)
         if row is not None:
             row.update_data(data)
+
+    def invalidate_overlay_mask(self, sn):
+        """校准完成：清掉旧遮层，下一帧重新计算一次。"""
+        row = self._rows.get(sn)
+        if row is not None:
+            row.invalidate_overlay_mask()
 
     def set_fps(self, sn, fps):
         row = self._rows.get(sn)
