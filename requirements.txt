@@ -6,3 +6,14 @@ pyinstaller
 moderngl>=5.10
 # 仅需 Essentials（QtCore/QtGui/QtWidgets/QtOpenGL），不必装带 WebEngine 的完整 PySide6
 PySide6-Essentials>=6.6
+
+# WTUVL WARPED_IMG 分割叠加（app/warped_img_mask.py，test4.md）
+torch
+onnxruntime-gpu==1.23
+ultralytics
+# onnxruntime-gpu 1.23 在 Linux 上需要 CUDA 12 运行库；Windows 版本自带 DLL，无需安装
+nvidia-cublas-cu12; sys_platform == "linux"
+nvidia-cudnn-cu12; sys_platform == "linux"
+nvidia-cufft-cu12; sys_platform == "linux"
+nvidia-curand-cu12; sys_platform == "linux"
+nvidia-cuda-runtime-cu12; sys_platform == "linux"

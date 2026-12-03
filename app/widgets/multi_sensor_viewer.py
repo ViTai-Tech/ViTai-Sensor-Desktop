@@ -200,10 +200,40 @@ class SensorRowWidget(QFrame):
         """按表头复选框状态显示/隐藏各力曲线。"""
         self.force_plots.set_visible_axes([k for k, on in visible.items() if on])
 
+    def _warped_mask_model_path(self):
+        """按 WTUVL 后首位数字选模型：1/2 -> thumb_index，3 -> index_finger。"""
+        suffix = self.sn.upper()[len("WTUVL"):]
+        digit = next((ch for ch in suffix if ch.isdigit()), None)
+        try:
+            from app import warped_img_mask
+
+            if digit in ("1", "2"):
+                return str(warped_img_mask.THUMB_INDEX_MODEL)
+            if digit == "3":
+                return str(warped_img_mask.INDEX_FINGER_MODEL)
+            return None  # 其它 SN 走默认模型或环境变量指定
+        except Exception:
+            return None
+
+    def _overlay_warped_img(self, img):
+        """WTUVL 系列：按 SN 选分割模型生成叠加图；不可用时回退原图。"""
+        try:
+            from app.warped_img_mask import overlay_warped_img
+
+            onnx_path = self._warped_mask_model_path()
+            if onnx_path is None:
+                return overlay_warped_img(img)
+            return overlay_warped_img(img, onnx_path=onnx_path)
+        except Exception:
+            return img
+
     def update_data(self, data):
         # print("UPDATE_DATA", data)
         if VTSDataType.WARPED_IMG in data:
-            self.raw_view.set_image(data[VTSDataType.WARPED_IMG])
+            img = data[VTSDataType.WARPED_IMG]
+            if self.sn.upper().startswith("WTUVL"):
+                img = self._overlay_warped_img(img)
+            self.raw_view.set_image(img)
         if VTSDataType.DEPTH_MAP in data:
             self.depth_view.set_depth(data[VTSDataType.DEPTH_MAP])
         if VTSDataType.MARKER_IMG in data:
