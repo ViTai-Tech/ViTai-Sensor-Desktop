@@ -270,6 +270,14 @@ def get_app_data_files():
         if path.is_file()
         and path.suffix.lower() in {".png", ".jpg", ".jpeg"}
     )
+    # WTUVL mask 叠加依赖 app/onnx 下的模型；运行时代码从
+    # _MEIPASS/app/onnx 读取，必须显式打包，否则功能静默回退原图。
+    assets.extend(
+        f"app/onnx/{path.name}"
+        for path in sorted((PROJECT_ROOT / "app" / "onnx").iterdir())
+        if path.is_file()
+        and path.suffix.lower() == ".onnx"
+    )
     return [asset for asset in assets if (PROJECT_ROOT / asset).is_file()]
 
 
