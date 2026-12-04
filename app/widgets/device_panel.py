@@ -258,37 +258,9 @@ class DevicePanel(QWidget):
             )
             return
 
-        # 防呆：必须已选择权重目录
-        if not self._weight_dir:
-            QMessageBox.critical(
-                self, "未选择权重目录",
-                "请先点击【权重目录】按钮，选择包含传感器权重文件的目录后再连接。\n\n"
-                "权重目录中应包含按传感器SN命名的子文件夹（如 S12345678/），"
-                "每个子文件夹中存放对应的ONNX模型文件。"
-            )
-            return
-        valid, err_msg = self._validate_weight_dir(self._weight_dir)
-        if not valid:
-            QMessageBox.critical(
-                self, "权重目录无效",
-                f"当前权重目录校验失败：{err_msg}\n\n"
-                "请重新选择有效的权重目录后再连接。"
-            )
-            return
-
         configs = []
         finder = VTSDeviceFinder()
         for sn in sns:
-            # 防呆：每个传感器都必须有对应的权重子文件夹
-            if not self._find_sn_weight_folder(self._weight_dir, sn):
-                QMessageBox.critical(
-                    self, "未找到匹配的权重文件",
-                    f"在权重目录中未找到与传感器SN({sn})匹配的子文件夹。\n\n"
-                    f"请确认权重目录中存在名为\"{sn}\"或包含\"{sn}\"的子文件夹，"
-                    "且其中包含ONNX模型文件。\n\n"
-                    f"当前权重目录: {self._weight_dir}"
-                )
-                return
             config = finder.get_device_by_sn(sn)
             if config is None:
                 QMessageBox.warning(
@@ -470,15 +442,6 @@ class DevicePanel(QWidget):
         start = self._weight_dir if self._weight_dir else ""
         d = QFileDialog.getExistingDirectory(self, "选择自定义权重目录", start)
         if d:
-            valid, err_msg = self._validate_weight_dir(d)
-            if not valid:
-                QMessageBox.critical(
-                    self, "权重目录无效",
-                    f"权重目录校验失败：{err_msg}\n\n"
-                    "请选择一个包含按传感器SN命名的子文件夹的目录，"
-                    "每个子文件夹中应包含对应的ONNX权重文件。"
-                )
-                return
             self._weight_dir = d
             name = os.path.basename(d) or d
             self.weight_label.setText(name)

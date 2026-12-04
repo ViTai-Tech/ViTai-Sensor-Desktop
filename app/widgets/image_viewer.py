@@ -1,8 +1,11 @@
 import sys
 
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel
-from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QGuiApplication, QImage, QPixmap, QFont
+from PyQt6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
+    QDialog, QGraphicsScene, QGraphicsView, QPushButton,
+)
+from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
+from PyQt6.QtGui import QGuiApplication, QImage, QPixmap, QFont, QBrush, QColor, QPainter
 import cv2
 import numpy as np
 from app.sdk import VTSDataType
@@ -36,7 +39,155 @@ _IMG_LOADING_STYLE = (
 )
 
 
+class _ZoomGraphicsView(QGraphicsView):
+    zoomChanged = pyqtSignal(float)
+    fitRequested = pyqtSignal()
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
+
+        factor = 1.15 ** (delta / 120.0)
+        new_scale = self.transform().m11() * factor
+        if not 0.05 <= new_scale <= 50.0:
+            event.ignore()
+            return
+
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.scale(factor, factor)
+        self.zoomChanged.emit(new_scale)
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        self.fitRequested.emit()
+        event.accept()
+
+
+class ImageZoomDialog(QDialog):
+    """点击图像后弹出的放大查看窗口，打开时默认适应窗口，画面随原图逐帧刷新。
+
+    放大倍数大于 1 时关闭平滑插值，直接显示原始像素，避免放大后变糊。
+    """
+
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("图像放大")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setModal(False)
+        self._pixmap = pixmap
+        self._initialized = False
+
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            width = min(avail.width() - 40, max(640, pixmap.width() + 80))
+            height = min(avail.height() - 80, max(480, pixmap.height() + 120))
+            self.resize(max(400, width), max(300, height))
+            self.move(avail.center() - self.rect().center())
+        else:
+            self.resize(900, 700)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        top = QHBoxLayout()
+        self.info_label = QLabel(f"{pixmap.width()} × {pixmap.height()} px")
+        self.info_label.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.zoom_label = QLabel("100%")
+        self.zoom_label.setMinimumWidth(48)
+        self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.zoom_label.setStyleSheet("color: #67e8f9; font-size: 11px;")
+        fit_btn = QPushButton("适应窗口")
+        fit_btn.clicked.connect(self._fit_view)
+        orig_btn = QPushButton("1:1")
+        orig_btn.setToolTip("按原始像素显示，不做插值")
+        orig_btn.clicked.connect(self._reset_zoom)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.accept)
+        top.addWidget(self.info_label)
+        top.addStretch(1)
+        top.addWidget(self.zoom_label)
+        top.addWidget(fit_btn)
+        top.addWidget(orig_btn)
+        top.addWidget(close_btn)
+        layout.addLayout(top)
+
+        self._scene = QGraphicsScene(self)
+        self._scene.setBackgroundBrush(QBrush(QColor("#070b14")))
+        self._item = self._scene.addPixmap(pixmap)
+
+        self._view = _ZoomGraphicsView(self._scene, self)
+        self._view.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._view.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        self._view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self._view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self._view.setStyleSheet(
+            "border: 1px solid #1a3a5c; border-radius: 6px; background-color: #070b14;"
+        )
+        self._view.zoomChanged.connect(self._set_zoom_label)
+        self._view.fitRequested.connect(self._fit_view)
+        layout.addWidget(self._view, 1)
+
+        hint = QLabel("滚轮缩放 · 拖动平移 · 双击适应窗口 · 实时同步 · Esc 关闭")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("color: #64748b; font-size: 11px;")
+        layout.addWidget(hint)
+
+    def set_pixmap(self, pixmap):
+        """原图刷新时同步弹窗内容，保留当前缩放和平移位置。"""
+        if not isinstance(pixmap, QPixmap) or pixmap.isNull():
+            self._pixmap = QPixmap()
+            self._item.setPixmap(self._pixmap)
+            self.info_label.setText("无信号")
+            return
+        self._pixmap = pixmap
+        self._item.setPixmap(pixmap)
+        self.info_label.setText(f"{pixmap.width()} × {pixmap.height()} px")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._initialized:
+            self._initialized = True
+            self.fit_on_open()
+
+    def fit_on_open(self):
+        """打开窗口时适应窗口；下一事件循环再校正一次窗口布局后的尺寸。"""
+        self._fit_view()
+        QTimer.singleShot(0, self._fit_view)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def _fit_view(self):
+        self._view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self._view.fitInView(self._item, Qt.AspectRatioMode.KeepAspectRatio)
+        self._set_zoom_label(self._view.transform().m11())
+
+    def _reset_zoom(self):
+        self._view.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self._view.resetTransform()
+        self._view.centerOn(self._item)
+        self._set_zoom_label(1.0)
+
+    def _set_zoom_label(self, scale: float):
+        self.zoom_label.setText(f"{scale * 100:.0f}%")
+        # 放大时不插值，保留原始像素；缩小时平滑，避免摩尔纹和锯齿。
+        self._view.setRenderHint(
+            QPainter.RenderHint.SmoothPixmapTransform, scale <= 1.0 + 1e-6
+        )
+        self._view.viewport().update()
+
+
 class ImageLabel(QLabel):
+    clicked = pyqtSignal()
+    pixmapChanged = pyqtSignal(object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(100, 70)
@@ -45,9 +196,12 @@ class ImageLabel(QLabel):
         self._source_array = None
         self._loading = False
         self._orient_fix = False
+        self._zoom_dialog = None
         self.setStyleSheet(_IMG_IDLE_STYLE)
         self.setFont(QFont(_MONO_FONT, 10))
         self.setText("无信号")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("点击放大查看")
 
     def set_orientation_fix(self, enabled: bool) -> None:
         """是否启用 GF515 系列传感器的输出朝向修正（ABCD -> CBAD 的镜像还原）。
@@ -75,6 +229,7 @@ class ImageLabel(QLabel):
         else:
             self.setStyleSheet(_IMG_IDLE_STYLE)
         self._update_display()
+        self.pixmapChanged.emit(self._pixmap)
 
     def set_no_signal(self):
         """清除画面并显示“无信号”占位（传感器断流 / 拔线）。"""
@@ -83,6 +238,7 @@ class ImageLabel(QLabel):
         self._loading = False
         self.setStyleSheet(_IMG_IDLE_STYLE)
         self._update_display()
+        self.pixmapChanged.emit(None)
 
     def set_image(self, img_array, is_depth=False):
         if img_array is None:
@@ -123,6 +279,7 @@ class ImageLabel(QLabel):
         self._pixmap = QPixmap.fromImage(qt_img)
         self._source_array = rgb
         self._update_display()
+        self.pixmapChanged.emit(self._pixmap)
 
    
     def _update_display(self):
@@ -142,6 +299,37 @@ class ImageLabel(QLabel):
                 return
         self.setPixmap(QPixmap())
         self.setText("无信号")
+
+    def _open_zoom_dialog(self):
+        is_new = self._zoom_dialog is None
+        was_visible = self._zoom_dialog is not None and self._zoom_dialog.isVisible()
+        if is_new:
+            dialog = ImageZoomDialog(self._pixmap, self)
+            self._zoom_dialog = dialog
+            self.pixmapChanged.connect(dialog.set_pixmap)
+            dialog.destroyed.connect(self._on_zoom_dialog_destroyed)
+        else:
+            self._zoom_dialog.set_pixmap(self._pixmap)
+        self._zoom_dialog.show()
+        if not is_new and not was_visible:
+            self._zoom_dialog.fit_on_open()
+        self._zoom_dialog.raise_()
+        self._zoom_dialog.activateWindow()
+
+    def _on_zoom_dialog_destroyed(self):
+        self._zoom_dialog = None
+
+    def mousePressEvent(self, event):
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self._loading
+            and self._pixmap is not None
+            and not self._pixmap.isNull()
+        ):
+            self.clicked.emit()
+            self._open_zoom_dialog()
+            return
+        super().mousePressEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
