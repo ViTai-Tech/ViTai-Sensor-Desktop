@@ -7,7 +7,22 @@ from PyQt6.QtWidgets import (
     QStackedWidget,
 )
 
-from app.build_info import APP_VERSION, GIT_BRANCH, SDK_WHEEL
+try:
+    from app.build_info import APP_VERSION, GIT_BRANCH, SDK_WHEEL
+except ModuleNotFoundError as exc:
+    if exc.name != "app.build_info":
+        raise
+    # 源码运行时可能尚未执行 build.py，build_info.py 不存在；
+    # 此时从当前 Git 分支和 wheel 目录推导展示信息。
+    from build import get_app_version, get_git_branch, get_wheel_path
+
+    GIT_BRANCH = get_git_branch()
+    APP_VERSION = get_app_version(GIT_BRANCH)
+    try:
+        SDK_WHEEL = get_wheel_path().stem
+    except Exception:
+        SDK_WHEEL = "unknown"
+
 from app.widgets.home_page import HomePage
 
 
