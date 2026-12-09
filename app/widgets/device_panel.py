@@ -1,5 +1,7 @@
 import os
 import json
+import gc
+import time
 
 from PyQt6.QtWidgets import (
     QWidget,
@@ -19,9 +21,28 @@ from app.sdk import VTSDeviceFinder, VTSError
 
 from app.widgets.checkable_combo import CheckableComboBox
 from app.sensor_categories import filter_sns_by_category
+from app import camera_params
+
+# duvc-ctl：Windows DirectShow UVC 相机控制库（用于读取相机参数 / 自动曝光）
+try:
+    import duvc_ctl as _duvc
+except Exception as _duvc_import_exc:  # 未安装或平台不支持时，窗口仍可正常打开
+    _duvc = None
+    _DUVC_IMPORT_ERROR = str(_duvc_import_exc)
+else:
+    _DUVC_IMPORT_ERROR = ""
+
+
+def _normalize_duvc_path(path):
+    """duvc 路径去掉 DirectShow 的 #{GUID}\\global 后缀，与 SDK 的 device_path 对齐。"""
+    if not path:
+        return ""
+    return path.split("#{", 1)[0].rstrip("#\\/")
 
 
 class DeviceScanWorker(QThread):
+    """VTS SDK 传感器 SN 扫描（首页 HomePage 复用，保持原有返回类型）。"""
+
     devices_found = pyqtSignal(list)
     scan_error = pyqtSignal(str)
 
@@ -212,6 +233,42 @@ class DevicePanel(QWidget):
         if self._last_raw_sns is not None:
             self._apply_devices(list(self._last_raw_sns))
 
+    @staticmethod
+    def _build_duvc_sn_map():
+        """用 SDK 的 device_path 建立 duvc 相机 -> SN 映射。
+
+        SDK:  \\\\?\\usb#vid_...&mi_00#8&xxxxxxxx&0&0000
+        duvc: \\\\?\\usb#vid_...&mi_00#8&xxxxxxxx&0&0000#{GUID}\\global
+        两者前缀一致，duvc 只是多了 DirectShow 的类 GUID 后缀。
+        """
+        mapping = {}
+        try:
+            finder = VTSDeviceFinder()
+            for config in finder.get_devices():
+                path = getattr(config, "device_path", "") or ""
+                sn = getattr(config, "SN", "") or ""
+                if path and sn:
+                    mapping[path.lower()] = sn
+        except Exception:
+            pass
+        return mapping
+
+    def _duvc_device_by_sn(self):
+        """建立 SDK SN -> duvc Device 的映射（供连接前读取 AE 使用）。"""
+        mapping = {}
+        if _duvc is None:
+            return mapping
+        try:
+            sn_by_path = self._build_duvc_sn_map()
+            for dev in _duvc.list_devices():
+                path = _normalize_duvc_path(getattr(dev, "path", "")).lower()
+                sn = sn_by_path.get(path)
+                if sn:
+                    mapping[sn] = dev
+        except Exception:
+            pass
+        return mapping
+
     def _on_scan_result(self, sns):
         # 设备列表未变化时直接跳过，避免每 2 秒重建下拉框导致滚动位置被重置、
         # 勾选状态与展开状态被打断（下拉框"弹回顶部"）。
@@ -249,6 +306,67 @@ class DevicePanel(QWidget):
         self.sn_check_combo.add_placeholder("错误")
         self._update_buttons()
 
+    def _probe_camera_params(self, sns):
+        """连接前用 duvc-ctl 读取各 SN 的相机参数，读完立即释放相机。
+
+        必须在 SDK 占用相机之前执行；每个相机读完即 close()，最后留出一点
+        时间给 DirectShow 释放筛选图，再交回原逻辑用 VTSensor 打开。
+        参数按 SN 保存到 app.camera_params，供放大窗口右侧面板展示，
+        不在顶部 header 显示。
+        """
+        if _duvc is None or not sns:
+            return
+        prop_pairs = (
+            ("brightness", _duvc.VidProp.Brightness),
+            ("contrast", _duvc.VidProp.Contrast),
+            ("hue", _duvc.VidProp.Hue),
+            ("saturation", _duvc.VidProp.Saturation),
+            ("sharpness", _duvc.VidProp.Sharpness),
+            ("gamma", _duvc.VidProp.Gamma),
+            ("white_balance", _duvc.VidProp.WhiteBalance),
+            ("backlight", _duvc.VidProp.BacklightCompensation),
+            ("gain", _duvc.VidProp.Gain),
+        )
+        device_by_sn = self._duvc_device_by_sn()
+        for sn in sns:
+            dev = device_by_sn.get(sn)
+            if dev is None:
+                camera_params.save(sn, {"auto_exposure": "未找到相机"})
+                continue
+            params = {}
+            cam = None
+            try:
+                cam = _duvc.CameraController(device=dev)
+                for key, prop in prop_pairs:
+                    result = cam.core.get(prop)
+                    params[key] = (
+                        result.value().value if result.is_ok() else "--"
+                    )
+                exposure = cam.core.get(_duvc.CamProp.Exposure)
+                if exposure.is_ok():
+                    setting = exposure.value()
+                    params["exposure"] = setting.value
+                    mode = str(_duvc.to_string(setting.mode)).upper()
+                    state = {"AUTO": "开启", "MANUAL": "关闭"}.get(
+                        mode, f"未知({mode})"
+                    )
+                else:
+                    params["exposure"] = "--"
+                    state = "读取失败"
+                params["auto_exposure"] = state
+            except Exception:
+                params.setdefault("auto_exposure", "读取异常")
+            finally:
+                camera_params.save(sn, params)
+                if cam is not None:
+                    try:
+                        cam.close()
+                    except Exception:
+                        pass
+                    del cam
+        gc.collect()
+        time.sleep(0.05)
+
     def _on_connect(self):
         sns = self.sn_check_combo.checked_items()
         if not sns:
@@ -257,6 +375,9 @@ class DevicePanel(QWidget):
                 "请先在下拉框中勾选至少一个传感器。"
             )
             return
+
+        # 连接前先读相机参数并按 SN 保存（此时相机尚未被 SDK 占用），读完即关闭
+        self._probe_camera_params(sns)
 
         configs = []
         finder = VTSDeviceFinder()

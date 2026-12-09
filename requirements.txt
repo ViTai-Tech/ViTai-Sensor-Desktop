@@ -2,6 +2,8 @@ PyQt6>=6.5.0
 pyqtgraph>=0.13.0
 opencv-python>=4.8.0
 numpy>=1.24.0
+# UVC 相机参数读取（自动曝光等，app/widgets/device_panel.py 使用，Windows only）
+duvc-ctl==2.1.0
 pyinstaller
 moderngl>=5.10
 # 仅需 Essentials（QtCore/QtGui/QtWidgets/QtOpenGL），不必装带 WebEngine 的完整 PySide6

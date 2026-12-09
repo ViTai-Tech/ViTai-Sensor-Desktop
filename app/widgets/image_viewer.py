@@ -2,13 +2,14 @@ import sys
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QDialog, QGraphicsScene, QGraphicsView, QPushButton,
+    QDialog, QGraphicsScene, QGraphicsView, QPushButton, QGroupBox,
 )
 from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
-from PyQt6.QtGui import QGuiApplication, QImage, QPixmap, QFont, QBrush, QColor, QPainter
+from PyQt6.QtGui import QGuiApplication, QImage, QPixmap, QFont, QBrush, QColor, QPainter, QPen
 import cv2
 import numpy as np
 from app.sdk import VTSDataType
+from app import camera_params
 
 
 _MONO_FONT = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
@@ -65,13 +66,128 @@ class _ZoomGraphicsView(QGraphicsView):
         event.accept()
 
 
+class _CheckIndicator(QWidget):
+    """只读复选框指示框：边框与面板输入框一致，勾选时画对勾。
+
+    不复用 QCheckBox 的原生指示器，避免系统主题叠加出多余的圆形底框。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._checked = False
+        self.setFixedSize(16, 16)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def set_checked(self, checked):
+        checked = bool(checked)
+        if checked != self._checked:
+            self._checked = checked
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = self.rect().adjusted(0, 0, -1, -1)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#22d3ee" if self._checked else "#0f172a"))
+        painter.drawRoundedRect(rect, 3, 3)
+        painter.setPen(QPen(QColor("#243656"), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 3, 3)
+        if self._checked:
+            x0, y0 = rect.left() + 3, rect.top() + 7
+            x1, y1 = rect.left() + 6, rect.top() + 10
+            x2, y2 = rect.left() + 11, rect.top() + 4
+            painter.setPen(QPen(QColor("#0a0f1a"), 1.8,
+                                Qt.PenStyle.SolidLine, Qt.PenLineCap.Round))
+            painter.drawLine(x0, y0, x1, y1)
+            painter.drawLine(x1, y1, x2, y2)
+
+
+class CameraParamsPanel(QWidget):
+    """放大窗口右侧数据面板：展示连接时按 SN 保存的相机参数。
+
+    「自动曝光」一行用复选框展示保存的自动曝光状态（勾选=开启），
+    其余行（含白平衡、曝光）显示数值。
+    """
+
+    def __init__(self, sn="", parent=None):
+        super().__init__(parent)
+        self._sn = sn or ""
+        self.setMinimumWidth(196)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        box = QGroupBox("相机参数")
+        box.setStyleSheet(
+            "QGroupBox { color: #cbd5e1; font-size: 12px; font-weight: bold; "
+            "border: 1px solid #1a3a5c; border-radius: 6px; margin-top: 6px; }"
+            "QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 3px; }"
+        )
+        grid = QGridLayout(box)
+        grid.setContentsMargins(10, 12, 10, 10)
+        grid.setSpacing(5)
+
+        sn_title = QLabel("SN")
+        sn_title.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.sn_value = QLabel(self._sn or "--")
+        self.sn_value.setFont(QFont(_MONO_FONT, 9))
+        self.sn_value.setStyleSheet("color: #67e8f9;")
+        self.sn_value.setWordWrap(True)
+        grid.addWidget(sn_title, 0, 0)
+        grid.addWidget(self.sn_value, 0, 1)
+
+        self._value_labels = {}
+        for row, (key, label) in enumerate(camera_params.PROC_ROWS, 1):
+            name = QLabel(label)
+            name.setStyleSheet("color: #94a3b8; font-size: 11px;")
+            if key == "auto_exposure":
+                value = _CheckIndicator()
+                grid.addWidget(value, row, 1,
+                               Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            else:
+                value = QLabel("--")
+                value.setFont(QFont(_MONO_FONT, 10))
+                value.setStyleSheet("color: #e2e8f0;")
+                value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                grid.addWidget(value, row, 1)
+            grid.addWidget(name, row, 0)
+            self._value_labels[key] = value
+
+        hint = QLabel("自动曝光 勾选表示连接时已开启自动曝光")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #64748b; font-size: 10px;")
+        outer.addWidget(box, 1)
+        outer.addWidget(hint)
+        self.refresh()
+
+    def set_sn(self, sn):
+        self._sn = sn or ""
+        self.sn_value.setText(self._sn or "--")
+        self.refresh()
+
+    def refresh(self):
+        """从共享存储按 SN 重新读取参数。"""
+        params = camera_params.get(self._sn)
+        for key, widget in self._value_labels.items():
+            if key == "auto_exposure":
+                widget.set_checked(
+                    camera_params.auto_exposure_text(self._sn) == "开启"
+                )
+            else:
+                value = params.get(key, "--")
+                widget.setText(str(value) if value is not None else "--")
+                widget.setStyleSheet("color: #e2e8f0;")
+
+
 class ImageZoomDialog(QDialog):
-    """点击图像后弹出的放大查看窗口，打开时默认适应窗口，画面随原图逐帧刷新。
+    """点击图像后弹出的放大查看窗口，右侧显示按 SN 保存的相机参数。
 
     放大倍数大于 1 时关闭平滑插值，直接显示原始像素，避免放大后变糊。
     """
 
-    def __init__(self, pixmap: QPixmap, parent=None):
+    def __init__(self, pixmap: QPixmap, sn="", parent=None):
         super().__init__(parent)
         self.setWindowTitle("图像放大")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
@@ -89,9 +205,11 @@ class ImageZoomDialog(QDialog):
         else:
             self.resize(900, 700)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(8)
+        left = QVBoxLayout()
+        left.setSpacing(6)
 
         top = QHBoxLayout()
         self.info_label = QLabel(f"{pixmap.width()} × {pixmap.height()} px")
@@ -113,7 +231,7 @@ class ImageZoomDialog(QDialog):
         top.addWidget(fit_btn)
         top.addWidget(orig_btn)
         top.addWidget(close_btn)
-        layout.addLayout(top)
+        left.addLayout(top)
 
         self._scene = QGraphicsScene(self)
         self._scene.setBackgroundBrush(QBrush(QColor("#070b14")))
@@ -129,12 +247,16 @@ class ImageZoomDialog(QDialog):
         )
         self._view.zoomChanged.connect(self._set_zoom_label)
         self._view.fitRequested.connect(self._fit_view)
-        layout.addWidget(self._view, 1)
+        left.addWidget(self._view, 1)
 
         hint = QLabel("滚轮缩放 · 拖动平移 · 双击适应窗口 · 实时同步 · Esc 关闭")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet("color: #64748b; font-size: 11px;")
-        layout.addWidget(hint)
+        left.addWidget(hint)
+
+        root.addLayout(left, 1)
+        self.params_panel = CameraParamsPanel(sn, self)
+        root.addWidget(self.params_panel)
 
     def set_pixmap(self, pixmap):
         """原图刷新时同步弹窗内容，保留当前缩放和平移位置。"""
@@ -197,11 +319,16 @@ class ImageLabel(QLabel):
         self._loading = False
         self._orient_fix = False
         self._zoom_dialog = None
+        self._sensor_sn = ""
         self.setStyleSheet(_IMG_IDLE_STYLE)
         self.setFont(QFont(_MONO_FONT, 10))
         self.setText("无信号")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("点击放大查看")
+
+    def set_sensor_sn(self, sn: str) -> None:
+        """设置该图像对应的传感器 SN，放大窗口据此取保存的相机参数。"""
+        self._sensor_sn = sn or ""
 
     def set_orientation_fix(self, enabled: bool) -> None:
         """是否启用 GF515 系列传感器的输出朝向修正（ABCD -> CBAD 的镜像还原）。
@@ -304,12 +431,13 @@ class ImageLabel(QLabel):
         is_new = self._zoom_dialog is None
         was_visible = self._zoom_dialog is not None and self._zoom_dialog.isVisible()
         if is_new:
-            dialog = ImageZoomDialog(self._pixmap, self)
+            dialog = ImageZoomDialog(self._pixmap, self._sensor_sn, parent=self)
             self._zoom_dialog = dialog
             self.pixmapChanged.connect(dialog.set_pixmap)
             dialog.destroyed.connect(self._on_zoom_dialog_destroyed)
         else:
             self._zoom_dialog.set_pixmap(self._pixmap)
+            self._zoom_dialog.params_panel.set_sn(self._sensor_sn)
         self._zoom_dialog.show()
         if not is_new and not was_visible:
             self._zoom_dialog.fit_on_open()

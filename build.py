@@ -390,6 +390,8 @@ def build_exe(wheel, app_version, commit_id):
         "--collect-submodules", "cryptography",
         "--collect-submodules", "appdirs",
         "--collect-all", "comtypes",
+        # duvc-ctl：C++ 扩展 + delvewheel 附带的 DLL，必须整体收集
+        "--collect-all", "duvc_ctl",
         "--hidden-import", "PyQt6",
         "--hidden-import", "pyqtgraph",
         "--hidden-import", "cv2",

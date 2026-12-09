@@ -190,6 +190,7 @@ class SensorRowWidget(QFrame):
         # self.marker_view = PointCloudWidget()
         # marker_tile = self._tile("点云图", self.marker_view)
         self.marker_view = ImageLabel()
+        self.marker_view.set_sensor_sn(self.sn)
         marker_tile = self._tile("标记图", self.marker_view)
 
         # 深度图：仅 2D 色图（3D 切换暂注释掉，代码先留着）
@@ -198,6 +199,7 @@ class SensorRowWidget(QFrame):
 
           # 原图 + Fx/Fy/Fz（叠加在原图左上角）
         self.raw_view = ImageLabel()
+        self.raw_view.set_sensor_sn(self.sn)
 
         raw_tile = self._tile("原图", self.raw_view)
 
