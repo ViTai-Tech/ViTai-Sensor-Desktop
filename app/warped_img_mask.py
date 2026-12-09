@@ -108,7 +108,12 @@ def postprocess(outputs, shape, conf_thresh=CONF_THRESH, iou_thresh=IOU_THRESH):
 
     # crop_mask：框外像素清零
     h, w = shape
-    x1, y1, x2, y2 = boxes[:, 0:1], boxes[:, 1:2], boxes[:, 2:3], boxes[:, 3:4]
+    x1, y1, x2, y2 = (
+        boxes[:, 0:1, None],
+        boxes[:, 1:2, None],
+        boxes[:, 2:3, None],
+        boxes[:, 3:4, None],
+    )
     cols = torch.arange(w)[None, None, :]
     rows = torch.arange(h)[None, :, None]
     masks *= ((cols >= x1) & (cols < x2)).to(torch.uint8)

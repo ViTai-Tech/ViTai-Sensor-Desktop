@@ -339,7 +339,7 @@ class SensorRowWidget(QFrame):
             if img is not None and self.sn.upper().startswith("WTUVL"):
                 suffix = self.sn.upper()[len("WTUVL"):]
                 digit = next((ch for ch in suffix if ch.isdigit()), None)
-                crop_px = {"2": 5, "3": 10}.get(digit, 0)
+                crop_px = {"1": 5,"2": 5, "3": 10}.get(digit, 0)
                 if crop_px and getattr(img, "shape", (0,))[0] > crop_px:
                     img = img[:-crop_px]
             if self._mask_thread is not None and self._cached_mask is not None:
