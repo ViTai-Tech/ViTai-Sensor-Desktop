@@ -21,6 +21,58 @@ BUILD_INFO_FILE = PROJECT_ROOT / "app" / "build_info.py"
 # PyInstaller 无法静态发现该数据文件，必须显式收集。
 SDK_PACKAGE_ALLOWLIST = {"pyvitaisdk", "vitai_marker"}
 
+# SDK wheel 实际提供的 Python 导入模块名。发行包名（wheel 文件名前缀）
+# 可能随 SDK 版本变化（pyvitaisdk4bc / pyvitaisdk4lh 等），但导入模块名
+# 保持在有限集合内，因此从 wheel 内容识别即可兼容新的发行包。
+SDK_MODULES = ("pyvitaisdk", "bcvts_gel")
+
+
+def _inspect_sdk_wheel(wheel):
+    """Return (distribution, module) for an SDK wheel, otherwise None."""
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            names = archive.namelist()
+            metadata_name = next(
+                (
+                    name for name in names
+                    if name.endswith(".dist-info/METADATA")
+                ),
+                None,
+            )
+            if metadata_name is None:
+                return None
+            metadata = archive.read(metadata_name).decode(
+                "utf-8", "replace"
+            )
+            top_levels = {
+                name.split("/", 1)[0] for name in names if "/" in name
+            }
+    except (OSError, zipfile.BadZipFile):
+        return None
+
+    distribution = next(
+        (
+            line.split(":", 1)[1].strip()
+            for line in metadata.splitlines()
+            if line.startswith("Name:")
+        ),
+        "",
+    )
+    if not distribution:
+        return None
+
+    module = (
+        distribution
+        if distribution in SDK_MODULES and distribution in top_levels
+        else next(
+            (name for name in SDK_MODULES if name in top_levels),
+            None,
+        )
+    )
+    if module is None:
+        return None
+    return distribution, module
+
 
 def get_git_branch():
     """
@@ -111,16 +163,21 @@ def get_wheel_path():
     else:
         raise RuntimeError(f"Unsupported platform: {sys.platform}")
 
-    wheels = sorted(
+    candidates = sorted(
         path
         for path in wheel_dir.glob(f"*-py3-none-{platform_tag}.whl")
         if path.is_file()
-        and path.name.startswith(("pyvitaisdk-", "pyvitaisdk4bc-", "bcvts_gel-"))
     )
+    wheels = [
+        path
+        for path in candidates
+        if _inspect_sdk_wheel(path) is not None
+    ]
     if len(wheels) != 1:
         raise RuntimeError(
             f"Expected exactly one {platform_tag} SDK wheel in {wheel_dir}; "
             f"found: {[path.name for path in wheels]}. "
+            f"All wheels: {[path.name for path in candidates]}. "
             "Move unused SDK wheels out of wheel/ before building."
         )
     return wheels[0]
@@ -128,11 +185,10 @@ def get_wheel_path():
 
 def get_sdk_names(wheel):
     """Wheel distribution names may differ from Python import names."""
-    distribution = wheel.name.split("-", 1)[0]
-    if distribution not in ("pyvitaisdk", "pyvitaisdk4bc", "bcvts_gel"):
+    sdk = _inspect_sdk_wheel(wheel)
+    if sdk is None:
         raise ValueError(f"Unsupported SDK wheel: {wheel.name}")
-    module = "bcvts_gel" if distribution == "bcvts_gel" else "pyvitaisdk"
-    return distribution, module
+    return sdk
 
 
 def get_sdk_packages(wheel):
