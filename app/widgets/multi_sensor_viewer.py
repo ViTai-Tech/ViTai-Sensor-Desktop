@@ -195,6 +195,7 @@ class SensorRowWidget(QFrame):
 
         # 深度图：仅 2D 色图（3D 切换暂注释掉，代码先留着）
         self.depth_view = DepthViewWidget()
+        self.depth_view.set_sensor_sn(self.sn)
         depth_tile = self._tile("深度图", self.depth_view)
 
           # 原图 + Fx/Fy/Fz（叠加在原图左上角）
@@ -522,7 +523,7 @@ class MultiSensorViewer(QWidget):
         # self._depth_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # self._depth_header.clicked.connect(self._toggle_depth_mode)
         # h.addWidget(self._depth_header, 3)
-        depth_header = QLabel("深度图 2D")
+        depth_header = QLabel("深度图")
         depth_header.setObjectName("TableHeaderCell")
         depth_header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         h.addWidget(depth_header, 3)

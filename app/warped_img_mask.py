@@ -25,7 +25,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# 模型随仓库放在 app/onnx 下；打包后 PyInstaller 会解压到 _MEIPASS/app/onnx
+# 模型随仓库放在 app/onnx 下；打包后资源位于 _MEIPASS/app/onnx
 if getattr(sys, "frozen", False):
     MODEL_DIR = Path(getattr(sys, "_MEIPASS")) / "app" / "onnx"
 else:

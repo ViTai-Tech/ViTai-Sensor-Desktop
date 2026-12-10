@@ -99,7 +99,7 @@ class _CheckIndicator(QWidget):
             x1, y1 = rect.left() + 6, rect.top() + 10
             x2, y2 = rect.left() + 11, rect.top() + 4
             painter.setPen(QPen(QColor("#0a0f1a"), 1.8,
-                                Qt.PenStyle.SolidLine, Qt.PenLineCap.Round))
+                                Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawLine(x0, y0, x1, y1)
             painter.drawLine(x1, y1, x2, y2)
 
@@ -182,7 +182,7 @@ class CameraParamsPanel(QWidget):
 
 
 class ImageZoomDialog(QDialog):
-    """点击图像后弹出的放大查看窗口，右侧显示按 SN 保存的相机参数。
+    """点击图像后弹出的放大查看窗口，点击 .. 按钮才展开右侧相机参数面板。
 
     放大倍数大于 1 时关闭平滑插值，直接显示原始像素，避免放大后变糊。
     """
@@ -194,6 +194,10 @@ class ImageZoomDialog(QDialog):
         self.setModal(False)
         self._pixmap = pixmap
         self._initialized = False
+        self._sn = sn or ""
+        self.params_panel = None
+        self._panel_extra = 0
+        self._panel_expanded = False
 
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
@@ -223,6 +227,17 @@ class ImageZoomDialog(QDialog):
         orig_btn = QPushButton("1:1")
         orig_btn.setToolTip("按原始像素显示，不做插值")
         orig_btn.clicked.connect(self._reset_zoom)
+        self.expand_btn = QPushButton("•••")
+        self.expand_btn.setFixedWidth(44)
+        self.expand_btn.setToolTip("展开相机参数")
+        # 实心圆点在同色下比中文笔画更显白，故压暗到偏灰蓝并回到常规字重，
+        # 使其与其它按钮文字的观感一致。
+        self.expand_btn.setStyleSheet(
+            "QPushButton { color: #b6c2d4; padding: 6px 6px; "
+            "font-size: 14px; font-weight: 600; }"
+            "QPushButton:hover { color: #e2e8f0; }"
+        )
+        self.expand_btn.clicked.connect(self._toggle_params_panel)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.accept)
         top.addWidget(self.info_label)
@@ -230,6 +245,7 @@ class ImageZoomDialog(QDialog):
         top.addWidget(self.zoom_label)
         top.addWidget(fit_btn)
         top.addWidget(orig_btn)
+        top.addWidget(self.expand_btn)
         top.addWidget(close_btn)
         left.addLayout(top)
 
@@ -255,8 +271,57 @@ class ImageZoomDialog(QDialog):
         left.addWidget(hint)
 
         root.addLayout(left, 1)
-        self.params_panel = CameraParamsPanel(sn, self)
-        root.addWidget(self.params_panel)
+
+    def set_sensor_sn(self, sn):
+        """同步传感器 SN；面板未展开时只记录，展开时再用于渲染。"""
+        self._sn = sn or ""
+        if self.params_panel is not None:
+            self.params_panel.set_sn(self._sn)
+
+    def _toggle_params_panel(self):
+        """展开/收起相机参数面板。
+
+        面板只在首次点击时创建一次，之后仅切换显隐，避免反复销毁/重建控件
+        造成的时序问题；展开时整体加宽弹窗，左侧图像宽度保持不变。
+        """
+        if self.params_panel is None:
+            panel = CameraParamsPanel(self._sn, self)
+            panel.hide()
+            self.layout().addWidget(panel)
+            self.params_panel = panel
+
+        panel = self.params_panel
+        if not self._panel_expanded:
+            left_width = self._view.width()
+            panel.set_sn(self._sn)
+            panel.show()
+            self.layout().activate()
+            # 面板占用了多少宽度，就把窗口加宽多少，让左侧恢复原宽。
+            extra = left_width - self._view.width()
+            if extra <= 0:
+                extra = panel.width() + self.layout().spacing()
+            self._panel_extra = extra
+            self.resize(self.width() + extra, self.height())
+            self._keep_on_screen()
+            self._panel_expanded = True
+            self.expand_btn.setToolTip("收起相机参数")
+        else:
+            panel.hide()
+            extra = self._panel_extra or (
+                panel.sizeHint().width() + self.layout().spacing()
+            )
+            self.resize(max(400, self.width() - extra), self.height())
+            self._panel_expanded = False
+            self.expand_btn.setToolTip("展开相机参数")
+
+    def _keep_on_screen(self):
+        """加宽后若右边界超出屏幕，则整体左移，保证面板仍可见。"""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        if self.x() + self.width() > avail.right() + 1:
+            self.move(max(avail.left(), avail.right() + 1 - self.width()), self.y())
 
     def set_pixmap(self, pixmap):
         """原图刷新时同步弹窗内容，保留当前缩放和平移位置。"""
@@ -437,7 +502,7 @@ class ImageLabel(QLabel):
             dialog.destroyed.connect(self._on_zoom_dialog_destroyed)
         else:
             self._zoom_dialog.set_pixmap(self._pixmap)
-            self._zoom_dialog.params_panel.set_sn(self._sensor_sn)
+            self._zoom_dialog.set_sensor_sn(self._sensor_sn)
         self._zoom_dialog.show()
         if not is_new and not was_visible:
             self._zoom_dialog.fit_on_open()
