@@ -32,6 +32,12 @@ except Exception as _duvc_import_exc:  # 未安装或平台不支持时，窗口
 else:
     _DUVC_IMPORT_ERROR = ""
 
+# V4L2：Linux 下的相机参数读取（Windows 走上面的 duvc-ctl）
+try:
+    from app import v4l2_probe as _v4l2
+except Exception:  # 导入失败时退化为不读取参数，窗口仍可正常打开
+    _v4l2 = None
+
 
 def _normalize_duvc_path(path):
     """duvc 路径去掉 DirectShow 的 #{GUID}\\global 后缀，与 SDK 的 device_path 对齐。"""
@@ -234,12 +240,13 @@ class DevicePanel(QWidget):
             self._apply_devices(list(self._last_raw_sns))
 
     @staticmethod
-    def _build_duvc_sn_map():
-        """用 SDK 的 device_path 建立 duvc 相机 -> SN 映射。
+    def _build_sdk_sn_by_path():
+        """用 SDK 的 device_path 建立 设备路径 -> SN 映射。
 
-        SDK:  \\\\?\\usb#vid_...&mi_00#8&xxxxxxxx&0&0000
-        duvc: \\\\?\\usb#vid_...&mi_00#8&xxxxxxxx&0&0000#{GUID}\\global
-        两者前缀一致，duvc 只是多了 DirectShow 的类 GUID 后缀。
+        Windows:  \\\\?\\usb#vid_...&mi_00#8&xxxxxxxx&0&0000
+                  duvc 路径在此基础上多出 DirectShow 的 #{GUID}\\global 后缀，
+                  两者前缀一致，去掉后缀即可对齐。
+        Linux:    /dev/videoN（或 /dev/v4l/by-path/...），V4L2 直接按节点读取。
         """
         mapping = {}
         try:
@@ -253,13 +260,20 @@ class DevicePanel(QWidget):
             pass
         return mapping
 
+    @classmethod
+    def _build_sdk_path_by_sn(cls):
+        """SN -> device_path 映射（Linux 下交给 V4L2 读取用）。"""
+        return {
+            sn: path for path, sn in cls._build_sdk_sn_by_path().items()
+        }
+
     def _duvc_device_by_sn(self):
         """建立 SDK SN -> duvc Device 的映射（供连接前读取 AE 使用）。"""
         mapping = {}
         if _duvc is None:
             return mapping
         try:
-            sn_by_path = self._build_duvc_sn_map()
+            sn_by_path = self._build_sdk_sn_by_path()
             for dev in _duvc.list_devices():
                 path = _normalize_duvc_path(getattr(dev, "path", "")).lower()
                 sn = sn_by_path.get(path)
@@ -307,15 +321,25 @@ class DevicePanel(QWidget):
         self._update_buttons()
 
     def _probe_camera_params(self, sns):
-        """连接前用 duvc-ctl 读取各 SN 的相机参数，读完立即释放相机。
+        """连接前读取各 SN 的相机参数，按平台分派到对应实现。
 
-        必须在 SDK 占用相机之前执行；每个相机读完即 close()，最后留出一点
-        时间给 DirectShow 释放筛选图，再交回原逻辑用 VTSensor 打开。
-        参数按 SN 保存到 app.camera_params，供放大窗口右侧面板展示，
-        不在顶部 header 显示。
+        两种实现都必须在 SDK 占用相机之前执行：Windows 用 duvc-ctl 打开
+        DirectShow 相机，Linux 用 V4L2 ioctl 打开设备节点。参数按 SN 保存到
+        app.camera_params，供放大窗口右侧面板展示，不在顶部 header 显示。
         """
-        if _duvc is None or not sns:
+        if not sns:
             return
+        if _duvc is not None:
+            self._probe_duvc_params(sns)
+        elif _v4l2 is not None:
+            self._probe_v4l2_params(sns)
+
+    def _probe_duvc_params(self, sns):
+        """Windows：用 duvc-ctl 读取各 SN 的相机参数，读完立即释放相机。
+
+        每个相机读完即 close()，最后留出一点时间给 DirectShow 释放筛选图，
+        再交回原逻辑用 VTSensor 打开。
+        """
         prop_pairs = (
             ("brightness", _duvc.VidProp.Brightness),
             ("contrast", _duvc.VidProp.Contrast),
@@ -389,6 +413,26 @@ class DevicePanel(QWidget):
                     del cam
         gc.collect()
         time.sleep(0.05)
+
+    def _probe_v4l2_params(self, sns):
+        """Linux：按 SDK 给出的设备节点（/dev/videoN）读取 V4L2 相机参数。
+
+        每次读取单独打开并立即关闭设备节点，不留句柄；同样要在 SDK
+        打开相机之前执行。
+        """
+        path_by_sn = self._build_sdk_path_by_sn()
+        for sn in sns:
+            path = path_by_sn.get(sn, "")
+            params = _v4l2.read_params(path) if path else None
+            if params is None:
+                reason = "读取失败" if path else "未找到相机"
+                camera_params.save(sn, {
+                    "auto_exposure": reason,
+                    "auto_white_balance": reason,
+                    "power_line_frequency": reason,
+                })
+            else:
+                camera_params.save(sn, params)
 
     def _on_connect(self):
         sns = self.sn_check_combo.checked_items()

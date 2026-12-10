@@ -382,6 +382,11 @@ def build_exe(wheel, app_version, commit_id):
     for package in sdk_packages:
         cmd += ["--collect-all", package]
 
+    if sys.platform == "win32":
+        # duvc-ctl：C++ 扩展 + delvewheel 附带的 DLL，必须整体收集；
+        # Linux 用 V4L2 读取相机参数，没有该依赖。
+        cmd += ["--collect-all", "duvc_ctl"]
+
     cmd += [
         "--copy-metadata", sdk_distribution,
         "--exclude-module", excluded_sdk,
@@ -390,8 +395,6 @@ def build_exe(wheel, app_version, commit_id):
         "--collect-submodules", "cryptography",
         "--collect-submodules", "appdirs",
         "--collect-all", "comtypes",
-        # duvc-ctl：C++ 扩展 + delvewheel 附带的 DLL，必须整体收集
-        "--collect-all", "duvc_ctl",
         "--hidden-import", "PyQt6",
         "--hidden-import", "pyqtgraph",
         "--hidden-import", "cv2",
