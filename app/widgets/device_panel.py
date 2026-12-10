@@ -252,8 +252,14 @@ class DevicePanel(QWidget):
         try:
             finder = VTSDeviceFinder()
             for config in finder.get_devices():
-                path = getattr(config, "device_path", "") or ""
                 sn = getattr(config, "SN", "") or ""
+                path = getattr(config, "device_path", "") or ""
+                if not path and _sys.platform.startswith("linux"):
+                    # Linux SDK 的 VTSDeviceConfig 只有 index，没有 device_path；
+                    # index 即相机图像节点号 /dev/videoN（metadata 节点为 N+1）。
+                    index = getattr(config, "index", None)
+                    if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+                        path = f"/dev/video{index}"
                 if path and sn:
                     mapping[path.lower()] = sn
         except Exception:

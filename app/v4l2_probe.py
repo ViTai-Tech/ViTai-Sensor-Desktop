@@ -4,6 +4,7 @@
 fcntl 不可用，read_params 直接返回 None。设备路径直接使用 SDK 返回的
 device_path（Linux 下为 /dev/videoN 或 /dev/v4l/by-path/...）。
 """
+import math
 import os
 import struct
 
@@ -43,8 +44,8 @@ VID_CTRLS = (
 
 _CID_AUTO_WHITE_BALANCE = 0x0098090C   # 0/1，1 表示自动白平衡开启
 _CID_POWER_LINE_FREQUENCY = 0x00980918  # 0 关闭 / 1 50Hz / 2 60Hz
-_CID_EXPOSURE_AUTO = 0x009A0901        # 0 手动 / 1 自动 / 3 光圈优先
-_CID_EXPOSURE_ABSOLUTE = 0x009A0902    # 曝光值（相机单位），优先读取
+_CID_EXPOSURE_AUTO = 0x009A0901        # 0 自动 / 1 手动 / 2 快门优先 / 3 光圈优先
+_CID_EXPOSURE_ABSOLUTE = 0x009A0902    # UVC 绝对曝光，单位 100µs
 _CID_EXPOSURE = 0x00980911             # 曝光值（驱动单位），兜底
 
 
@@ -79,15 +80,24 @@ def read_params(device_path):
 
         exposure = _get_ctrl(fd, _CID_EXPOSURE_ABSOLUTE)
         if exposure is None:
+            # V4L2_CID_EXPOSURE 是驱动自定义单位，无法换算，原样展示
             exposure = _get_ctrl(fd, _CID_EXPOSURE)
-        params["exposure"] = "--" if exposure is None else exposure
+            params["exposure"] = "--" if exposure is None else exposure
+        else:
+            # Windows duvc-ctl 的曝光是 log2(秒)（-4 = 1/16 秒）；
+            # UVC 绝对曝光单位是 100µs，换算到同一单位以便两平台一致。
+            seconds = exposure * 100 / 1_000_000.0
+            params["exposure"] = (
+                "--" if exposure <= 0 else int(round(math.log2(seconds)))
+            )
 
         auto_exposure = _get_ctrl(fd, _CID_EXPOSURE_AUTO)
         if auto_exposure is None:
             params["auto_exposure"] = "读取失败"
         else:
+            # v4l2_exposure_auto_type: 0 自动 / 1 手动 / 2 快门优先 / 3 光圈优先
             params["auto_exposure"] = {
-                1: "开启", 0: "关闭"
+                0: "开启", 1: "关闭", 2: "开启", 3: "开启"
             }.get(auto_exposure, f"未知({auto_exposure})")
 
         plf = _get_ctrl(fd, _CID_POWER_LINE_FREQUENCY)
