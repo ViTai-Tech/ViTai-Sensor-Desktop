@@ -14,6 +14,9 @@ from app import camera_params
 
 _MONO_FONT = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
 
+# 以只读复选框展示的开关类参数
+_SWITCH_KEYS = ("auto_exposure", "auto_white_balance")
+
 
 def _fix_orientation(arr: np.ndarray) -> np.ndarray:
     """515 传感器输出朝向修正。
@@ -142,7 +145,7 @@ class CameraParamsPanel(QWidget):
         for row, (key, label) in enumerate(camera_params.PROC_ROWS, 1):
             name = QLabel(label)
             name.setStyleSheet("color: #94a3b8; font-size: 11px;")
-            if key == "auto_exposure":
+            if key in _SWITCH_KEYS:
                 value = _CheckIndicator()
                 grid.addWidget(value, row, 1,
                                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -155,7 +158,7 @@ class CameraParamsPanel(QWidget):
             grid.addWidget(name, row, 0)
             self._value_labels[key] = value
 
-        hint = QLabel("自动曝光 勾选表示连接时已开启自动曝光")
+        hint = QLabel("自动曝光/自动白平衡 勾选表示连接时已开启对应自动模式")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #64748b; font-size: 10px;")
         outer.addWidget(box, 1)
@@ -171,9 +174,9 @@ class CameraParamsPanel(QWidget):
         """从共享存储按 SN 重新读取参数。"""
         params = camera_params.get(self._sn)
         for key, widget in self._value_labels.items():
-            if key == "auto_exposure":
+            if key in _SWITCH_KEYS:
                 widget.set_checked(
-                    camera_params.auto_exposure_text(self._sn) == "开启"
+                    camera_params.state_text(self._sn, key) == "开启"
                 )
             else:
                 value = params.get(key, "--")

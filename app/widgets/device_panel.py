@@ -331,7 +331,11 @@ class DevicePanel(QWidget):
         for sn in sns:
             dev = device_by_sn.get(sn)
             if dev is None:
-                camera_params.save(sn, {"auto_exposure": "未找到相机"})
+                camera_params.save(sn, {
+                    "auto_exposure": "未找到相机",
+                    "auto_white_balance": "未找到相机",
+                    "power_line_frequency": "未找到相机",
+                })
                 continue
             params = {}
             cam = None
@@ -354,8 +358,27 @@ class DevicePanel(QWidget):
                     params["exposure"] = "--"
                     state = "读取失败"
                 params["auto_exposure"] = state
+
+                wb = cam.core.get(_duvc.VidProp.WhiteBalance)
+                if wb.is_ok():
+                    wb_mode = str(_duvc.to_string(wb.value().mode)).upper()
+                    params["auto_white_balance"] = {
+                        "AUTO": "开启", "MANUAL": "关闭"
+                    }.get(wb_mode, f"未知({wb_mode})")
+                else:
+                    params["auto_white_balance"] = "读取失败"
+
+                plf = cam.core.get(_duvc.VidProp.PowerLineFrequency)
+                if plf.is_ok():
+                    params["power_line_frequency"] = {
+                        1: "50Hz", 2: "60Hz"
+                    }.get(plf.value().value, "关闭")
+                else:
+                    params["power_line_frequency"] = "读取失败"
             except Exception:
-                params.setdefault("auto_exposure", "读取异常")
+                for key in ("auto_exposure", "auto_white_balance",
+                            "power_line_frequency"):
+                    params.setdefault(key, "读取异常")
             finally:
                 camera_params.save(sn, params)
                 if cam is not None:
