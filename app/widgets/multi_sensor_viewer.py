@@ -1,3 +1,4 @@
+import os
 import threading
 
 from PyQt6.QtWidgets import (
@@ -29,10 +30,10 @@ from app.sdk import VTSDataType
 class _WarpedMaskThread(QThread):
     """WTUVL 遮层计算线程：只在连接后 / 校准后第一帧各算一次。
 
-    算出的 mask 会缓存复用，后续帧只在 GUI 线程做一次廉价的像素叠加。
+    算出的 mask 与检测框会缓存复用，后续帧只在 GUI 线程做一次廉价的像素叠加与画框。
     """
 
-    mask_ready = pyqtSignal(int, object)
+    mask_ready = pyqtSignal(int, object, object)
 
     def __init__(self, onnx_path=None):
         super().__init__()
@@ -80,13 +81,25 @@ class _WarpedMaskThread(QThread):
 
             seq, img = item
             try:
-                from app.warped_img_mask import generate_warped_mask
+                from app.warped_img_mask import generate_warped_mask_and_boxes, get_processor
 
-                mask = generate_warped_mask(img, onnx_path=self._onnx_path)
+                mask, boxes = generate_warped_mask_and_boxes(img, onnx_path=self._onnx_path)
+                processor = get_processor(onnx_path=self._onnx_path)
+                seg_name = os.path.basename(processor.onnx_path) if processor else "-"
+                det_name = (
+                    os.path.basename(processor.det_onnx_path)
+                    if processor is not None and processor.det_onnx_path
+                    else "无"
+                )
+                print(
+                    f"[warped mask] {seg_name} | 检测模型 {det_name} | "
+                    f"遮层{'有' if mask is not None else '空'} | "
+                    f"检测框 {0 if boxes is None else len(boxes)} 个"
+                )
             except Exception as exc:
                 print(f"[warped mask] 遮层计算失败，保留原图: {exc}")
-                mask = None
-            self.mask_ready.emit(seq, mask)
+                mask, boxes = None, None
+            self.mask_ready.emit(seq, mask, boxes)
 
 
 class SensorRowWidget(QFrame):
@@ -103,6 +116,7 @@ class SensorRowWidget(QFrame):
         self._mask_requested = False
         self._mask_unavailable = False
         self._cached_mask = None
+        self._cached_boxes = None
         self._latest_img = None
         if self.sn.upper().startswith("WTUVL"):
             self._mask_thread = _WarpedMaskThread(self._warped_mask_model_path())
@@ -304,6 +318,7 @@ class SensorRowWidget(QFrame):
     def invalidate_overlay_mask(self):
         """连接、断流或校准后清空遮层，下一帧只重新计算一次。"""
         self._cached_mask = None
+        self._cached_boxes = None
         self._mask_requested = False
         self._mask_unavailable = False
         self._latest_img = None
@@ -313,7 +328,7 @@ class SensorRowWidget(QFrame):
         else:
             self._mask_epoch += 1
 
-    def _on_mask_ready(self, seq, mask):
+    def _on_mask_ready(self, seq, mask, boxes=None):
         if seq <= self._mask_epoch:
             return
         self._mask_requested = False
@@ -321,18 +336,19 @@ class SensorRowWidget(QFrame):
         self._latest_img = None
         if mask is not None:
             self._cached_mask = mask
+            self._cached_boxes = boxes
             if pending is not None:
-                self.raw_view.set_image(self._apply_mask(pending, mask))
+                self.raw_view.set_image(self._apply_mask(pending, mask, boxes))
         else:
             # 模型不可用时不逐帧重试，等下次连接/校准再算。
             self._mask_unavailable = True
             if pending is not None:
                 self.raw_view.set_image(pending)
 
-    def _apply_mask(self, img, mask):
+    def _apply_mask(self, img, mask, boxes=None):
         from app.warped_img_mask import apply_warped_mask
 
-        return apply_warped_mask(img, mask)
+        return apply_warped_mask(img, mask, boxes=boxes)
 
     def update_data(self, data):
         # print("UPDATE_DATA", data)
@@ -346,8 +362,10 @@ class SensorRowWidget(QFrame):
                 if crop_px and getattr(img, "shape", (0,))[0] > crop_px:
                     img = img[:-crop_px]
             if self._mask_thread is not None and self._cached_mask is not None:
-                # 遮层只算一次，之后每帧只做廉价的像素叠加。
-                self.raw_view.set_image(self._apply_mask(img, self._cached_mask))
+                # 遮层与检测框只算一次，之后每帧只做廉价的像素叠加与画框。
+                self.raw_view.set_image(
+                    self._apply_mask(img, self._cached_mask, self._cached_boxes)
+                )
             else:
                 if self._mask_thread is not None and img is not None:
                     if not self._mask_requested and not self._mask_unavailable:

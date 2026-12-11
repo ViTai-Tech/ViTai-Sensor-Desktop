@@ -1,7 +1,8 @@
 """WARPED_IMG 分割 mask 叠加（ONNX / YOLO seg）。
 
-处理流程与 test4.md 一致：letterbox 预处理 -> ONNX 推理 -> NMS + proto 上采样 ->
-scale_masks 映射回原图 -> mask 取反并只保留上半区 -> 半透明着色叠加。
+处理流程与 test4_new1.py 一致：letterbox 预处理 -> ONNX 分割推理 -> NMS + proto 上采样 ->
+scale_masks 映射回原图 -> mask 取反并只保留上半区 -> 半透明着色叠加；
+随后用检测模型在同一份 letterbox 输入上推理，检测框反向映射回原图并用红色细线画出。
 
 单张图接入（GUI 调用）：
     from app.warped_img_mask import overlay_warped_img
@@ -11,6 +12,9 @@ scale_masks 映射回原图 -> mask 取反并只保留上半区 -> 半透明着�
     python -m app.warped_img_mask
 
 模型路径优先级：函数参数 > 环境变量 VITAI_WARPED_MASK_MODEL > DEFAULT_ONNX_PATH。
+检测模型按分割模型配对（DET_MODEL_BY_SEG_MODEL）：目前只有拇指 thumb_index.onnx 配
+thumb_dete.onnx，index_finger 等不画框；也可用参数 det_onnx_path 或环境变量
+VITAI_WARPED_DET_MODEL 显式指定，文件缺失或加载失败时只跳过画框，不影响分割叠加。
 仅启用 WTUVL 叠加时才需要 onnxruntime(-gpu) / torch / ultralytics；缺失时
 overlay_warped_img 会回退原图，不影响程序启动。
 """
@@ -33,8 +37,16 @@ else:
 
 INDEX_FINGER_MODEL = MODEL_DIR / "index_finger.onnx"
 THUMB_INDEX_MODEL = MODEL_DIR / "thumb_index.onnx"
+THUMB_DETE_MODEL = MODEL_DIR / "thumb_dete.onnx"  # 检测模型（test4 的 best.onnx）
 DEFAULT_ONNX_PATH = str(INDEX_FINGER_MODEL)  # 与 test4.md 的 index_finger_seg 对应
 MODEL_PATH_ENV = "VITAI_WARPED_MASK_MODEL"  # 可指向 thumb_index.onnx 等其它模型
+
+DEFAULT_DET_ONNX_PATH = str(THUMB_DETE_MODEL)  # 与分割模型配套的检测模型
+DET_MODEL_PATH_ENV = "VITAI_WARPED_DET_MODEL"
+# 分割模型 -> 配套检测模型：目前只有拇指训练了检测模型，食指等不画框
+DET_MODEL_BY_SEG_MODEL = {
+    "thumb_index.onnx": DEFAULT_DET_ONNX_PATH,
+}
 
 IMGSZ = 640
 STRIDE = 32
@@ -42,6 +54,10 @@ CONF_THRESH = 0.25
 IOU_THRESH = 0.5
 COLOR_BGR = (0, 255, 0)
 ALPHA = 0.4
+
+DET_BOX_SCALE = 0.96         # 检测框以中心放大：半宽 = 原宽 × 0.96（整体约 1.92 倍，即 1.6 倍基础上再大 20%）
+DET_BOX_COLOR = (0, 0, 255)  # 红色细线框
+DET_BOX_THICKNESS = 1
 
 _processors = {}          # onnx_path -> WarpedImgMaskProcessor
 _unavailable_paths = set()
@@ -63,7 +79,11 @@ def _preload_cuda12_libs():
 
 
 def preprocess(img, imgsz=IMGSZ, stride=STRIDE):
-    """与 ultralytics LetterBox(auto=True) 一致的 letterbox 预处理（dynamic ONNX 最小矩形模式）。"""
+    """与 ultralytics LetterBox(auto=True) 一致的 letterbox 预处理（dynamic ONNX 最小矩形模式）。
+
+    返回 (input_tensor, r, pad_left, pad_top)：r 为缩放比，pad_left/pad_top 为左侧/顶部填充，
+    用于把网络输入尺度的检测框反向映射回原图。
+    """
     h0, w0 = img.shape[:2]
     r = min(imgsz / h0, imgsz / w0)
     w, h = max(round(w0 * r), 1), max(round(h0 * r), 1)
@@ -80,7 +100,7 @@ def preprocess(img, imgsz=IMGSZ, stride=STRIDE):
 
     img_input = img_input[..., ::-1].astype(np.float32) / 255.0  # BGR -> RGB
     img_input = np.ascontiguousarray(img_input.transpose(2, 0, 1)[None])  # HWC -> BCHW
-    return img_input
+    return img_input, r, left, top
 
 
 def postprocess(outputs, shape, conf_thresh=CONF_THRESH, iou_thresh=IOU_THRESH):
@@ -121,6 +141,22 @@ def postprocess(outputs, shape, conf_thresh=CONF_THRESH, iou_thresh=IOU_THRESH):
     return masks.numpy()  # (N, H, W) uint8
 
 
+def det_postprocess(output, conf_thresh=CONF_THRESH, iou_thresh=IOU_THRESH):
+    """检测模型后处理：NMS，返回 xyxy（网络输入尺度）；无检出返回 None。"""
+    import torch  # type: ignore[import-not-found]
+    from ultralytics.utils.nms import non_max_suppression  # type: ignore[import-not-found]
+
+    pred = torch.from_numpy(output)
+    if pred.shape[1] > pred.shape[2]:  # (bs, anchors, 84) -> (bs, 84, anchors)
+        pred = pred.transpose(1, 2)
+    pred = pred.float()
+    nc = pred.shape[1] - 4
+    pred = non_max_suppression(pred, conf_thres=conf_thresh, iou_thres=iou_thresh, nc=nc)[0]
+    if pred.shape[0] == 0:
+        return None
+    return pred[:, :4].numpy()  # (N, 4) xyxy，网络输入尺度
+
+
 def _resolve_model_path(onnx_path=None):
     path = onnx_path or os.environ.get(MODEL_PATH_ENV) or DEFAULT_ONNX_PATH
     if not os.path.isfile(path):
@@ -128,6 +164,36 @@ def _resolve_model_path(onnx_path=None):
             f"分割模型不存在: {path}，请设置环境变量 {MODEL_PATH_ENV} 指向 best.onnx"
         )
     return path
+
+
+def _resolve_det_model_path(det_onnx_path=None, seg_onnx_path=None):
+    """按分割模型配对检测模型：只有拇指有检测模型，其余返回 None（只跳过画框）。
+
+    优先级：函数参数 > 环境变量 VITAI_WARPED_DET_MODEL > 按分割模型自动配对。
+    """
+    path = det_onnx_path or os.environ.get(DET_MODEL_PATH_ENV)
+    if path is None and seg_onnx_path:
+        path = DET_MODEL_BY_SEG_MODEL.get(os.path.basename(seg_onnx_path))
+    return path if path and os.path.isfile(path) else None
+
+
+def draw_det_boxes(overlay, boxes):
+    """围绕框中心放大 DET_BOX_SCALE 后画红色细线框（逻辑同 test2/test4）。
+
+    boxes 为原图坐标下的 (N, 4) xyxy；overlay 原地修改并返回。
+    """
+    if overlay is None or boxes is None:
+        return overlay
+    try:
+        for x1, y1, x2, y2 in np.asarray(boxes, dtype=np.float32).reshape(-1, 4).tolist():
+            cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+            half_bw, half_bh = (x2 - x1) * DET_BOX_SCALE, (y2 - y1) * DET_BOX_SCALE
+            p1 = (int(cx - half_bw), int(cy - half_bh))  # 放大后左上角
+            p2 = (int(cx + half_bw), int(cy + half_bh))  # 放大后右下角
+            cv2.rectangle(overlay, p1, p2, DET_BOX_COLOR, DET_BOX_THICKNESS)
+    except Exception:
+        pass
+    return overlay
 
 
 def _make_session(onnx_path):
@@ -160,35 +226,73 @@ class WarpedImgMaskProcessor:
         iou_thresh=IOU_THRESH,
         color_bgr=COLOR_BGR,
         alpha=ALPHA,
+        det_onnx_path=None,
     ):
         self.onnx_path = _resolve_model_path(onnx_path)
+        self.det_onnx_path = _resolve_det_model_path(det_onnx_path, self.onnx_path)
         self.imgsz = int(imgsz)
         self.conf_thresh = float(conf_thresh)
         self.iou_thresh = float(iou_thresh)
         self.color_bgr = tuple(color_bgr)
         self.alpha = float(alpha)
         self.session, self.input_name = _make_session(self.onnx_path)
+        # 检测模型懒加载：只有真正要画框时才建立 session
+        self._det_session = None
+        self._det_input_name = None
+        self._det_loaded = False
 
-    def generate_mask_and_overlay(self, img):
-        """返回 (mask_inv, overlay)；无目标时 mask_inv 为 None，overlay 为原图。"""
+    def _ensure_det_session(self):
+        """懒加载检测模型；文件缺失或加载失败返回 False，只跳过画框。"""
+        if self._det_loaded:
+            return self._det_session is not None
+        self._det_loaded = True
+        if not self.det_onnx_path:
+            return False
+        try:
+            self._det_session, self._det_input_name = _make_session(self.det_onnx_path)
+        except Exception as exc:
+            print(f"[warped_img_mask] 检测模型不可用，跳过检测框: {exc}")
+            self._det_session = None
+        return self._det_session is not None
+
+    def detect_boxes(self, input_tensor, r, pad_left, pad_top, w0, h0):
+        """检测模型推理并把 letterbox 逆变换回原图，返回 (N, 4) xyxy 或 None。"""
+        if not self._ensure_det_session():
+            return None
+        output = self._det_session.run(None, {self._det_input_name: input_tensor})[0]
+        boxes = det_postprocess(output, self.conf_thresh, self.iou_thresh)
+        if boxes is None:
+            return None
+        # letterbox 逆变换：去掉填充并除以缩放比，映射回原图坐标
+        boxes = boxes.copy()
+        boxes[:, [0, 2]] = np.clip((boxes[:, [0, 2]] - pad_left) / r, 0, w0 - 1)
+        boxes[:, [1, 3]] = np.clip((boxes[:, [1, 3]] - pad_top) / r, 0, h0 - 1)
+        return boxes
+
+    def draw_det_boxes(self, overlay, boxes):
+        """围绕框中心放大 DET_BOX_SCALE 后画红色细线框（逻辑同 test2/test4）。"""
+        return draw_det_boxes(overlay, boxes)
+
+    def generate_mask_overlay_boxes(self, img):
+        """返回 (mask_inv, overlay, boxes)；无目标时 mask_inv 为 None，boxes 为 None。"""
         if img is None:
-            return None, None
+            return None, None, None
         if not isinstance(img, np.ndarray):
             img = np.asarray(img)
         if img.ndim == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
         if img.ndim != 3 or img.shape[2] != 3:
-            return None, img
+            return None, img, None
         if img.dtype != np.uint8:
             img = np.clip(img, 0, 255).astype(np.uint8)
 
         h0, w0 = img.shape[:2]
-        input_tensor = preprocess(img, self.imgsz)
+        input_tensor, r, pad_left, pad_top = preprocess(img, self.imgsz)
         in_h, in_w = input_tensor.shape[2:]  # dynamic 模型的实际输入尺寸（stride 倍数）
         outputs = self.session.run(None, {self.input_name: input_tensor})
         masks = postprocess(outputs, (in_h, in_w), self.conf_thresh, self.iou_thresh)
         if masks is None:
-            return None, img.copy()
+            return None, img.copy(), None
 
         # 与 YOLO 官方一致：scale_masks 去掉 letterbox 填充后缩放到原图尺寸
         import torch  # type: ignore[import-not-found]
@@ -199,7 +303,7 @@ class WarpedImgMaskProcessor:
         for m in masks_up:
             mask_all[m > 0.5] = 255
         if not mask_all.any():
-            return None, img.copy()
+            return None, img.copy(), None
 
         mask_inv = cv2.bitwise_not(mask_all)
         mask_inv[h0 // 2:, :] = 0
@@ -207,6 +311,15 @@ class WarpedImgMaskProcessor:
         color_mask = np.zeros_like(img)
         color_mask[mask_inv == 255] = self.color_bgr
         overlay = cv2.addWeighted(img, 1, color_mask, self.alpha, 0)
+
+        # 检测模型复用同一份 letterbox 输入，叠加红色细线检测框
+        boxes = self.detect_boxes(input_tensor, r, pad_left, pad_top, w0, h0)
+        draw_det_boxes(overlay, boxes)
+        return mask_inv, overlay, boxes
+
+    def generate_mask_and_overlay(self, img):
+        """返回 (mask_inv, overlay)；无目标时 mask_inv 为 None，overlay 为原图。"""
+        mask_inv, overlay, _ = self.generate_mask_overlay_boxes(img)
         return mask_inv, overlay
 
     def process(self, img):
@@ -259,8 +372,20 @@ def generate_warped_mask(img, onnx_path=None):
     return mask_inv
 
 
-def apply_warped_mask(img, mask_inv, color_bgr=COLOR_BGR, alpha=ALPHA):
-    """把已算好的遮层叠加到当前帧，不再做任何推理。"""
+def generate_warped_mask_and_boxes(img, onnx_path=None):
+    """一次推理同时返回 (mask_inv, boxes)，检测框供后续帧用 draw_det_boxes 重画。
+
+    模型不可用或无目标时返回 (None, None)。
+    """
+    processor = get_processor(onnx_path=onnx_path)
+    if processor is None:
+        return None, None
+    mask_inv, _, boxes = processor.generate_mask_overlay_boxes(img)
+    return mask_inv, boxes
+
+
+def apply_warped_mask(img, mask_inv, color_bgr=COLOR_BGR, alpha=ALPHA, boxes=None):
+    """把已算好的遮层（可选检测框）叠加到当前帧，不再做任何推理。"""
     if img is None or mask_inv is None:
         return img
     if not isinstance(img, np.ndarray) or img.ndim != 3 or img.shape[2] != 3:
@@ -274,14 +399,38 @@ def apply_warped_mask(img, mask_inv, color_bgr=COLOR_BGR, alpha=ALPHA):
             mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
         color_mask = np.zeros_like(img)
         color_mask[mask > 0] = color_bgr
-        return cv2.addWeighted(img, 1, color_mask, alpha, 0)
+        overlay = cv2.addWeighted(img, 1, color_mask, alpha, 0)
+        return draw_det_boxes(overlay, boxes)
     except Exception:
         return img
+
+
+def _imread_unicode(path):
+    """cv2.imread 在 Windows 下读不了中文路径，改用 imdecode。"""
+    try:
+        buf = np.fromfile(path, dtype=np.uint8)
+        return cv2.imdecode(buf, cv2.IMREAD_COLOR) if buf.size else None
+    except Exception:
+        return None
+
+
+def _imwrite_unicode(path, img):
+    """cv2.imwrite 在 Windows 下写不了中文路径，改用 imencode + tofile。"""
+    try:
+        ext = os.path.splitext(path)[1] or ".png"
+        ok, buf = cv2.imencode(ext, img)
+        if not ok:
+            return False
+        buf.tofile(path)
+        return True
+    except Exception:
+        return False
 
 
 if __name__ == "__main__":
     # ==================== 配置区 ====================
     onnx_path = DEFAULT_ONNX_PATH
+    det_onnx_path = None  # None = 按分割模型自动配对（只有拇指配了检测模型）
     img_dir = "/home/vitai/图片/first_frames食指/index_finger/images/val"
     out_dir = "./invert_mask_top_onnx"
     overlay_dir = "./overlay_img_onnx"
@@ -291,14 +440,19 @@ if __name__ == "__main__":
     os.makedirs(overlay_dir, exist_ok=True)
 
     try:
-        processor = WarpedImgMaskProcessor(onnx_path=onnx_path)
+        processor = WarpedImgMaskProcessor(onnx_path=onnx_path, det_onnx_path=det_onnx_path)
     except Exception as exc:
         raise SystemExit(f"无法加载分割模型 {onnx_path}: {exc}") from exc
+
+    if processor.det_onnx_path:
+        print(f"检测模型：{processor.det_onnx_path}")
+    else:
+        print(f"该分割模型没有配套检测模型，只输出 mask 叠加：{processor.onnx_path}")
 
     for fname in sorted(os.listdir(img_dir)):
         if not fname.lower().endswith((".jpg", ".png", ".jpeg")):
             continue
-        img = cv2.imread(os.path.join(img_dir, fname))
+        img = _imread_unicode(os.path.join(img_dir, fname))
         if img is None:
             continue
 
@@ -308,8 +462,8 @@ if __name__ == "__main__":
             continue
 
         save_name = os.path.splitext(fname)[0] + ".png"
-        cv2.imwrite(os.path.join(out_dir, save_name), mask_inv)
-        cv2.imwrite(os.path.join(overlay_dir, save_name), overlay)
+        _imwrite_unicode(os.path.join(out_dir, save_name), mask_inv)
+        _imwrite_unicode(os.path.join(overlay_dir, save_name), overlay)
 
     print(f"✅ 纯mask输出目录：{out_dir}")
-    print(f"✅ 原图叠加mask输出目录：{overlay_dir}")
+    print(f"✅ 原图叠加mask+检测框输出目录：{overlay_dir}")
