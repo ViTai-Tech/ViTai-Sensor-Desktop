@@ -43,17 +43,20 @@ class SensorRowWidget(QFrame):
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(8)
 
-        # 传感器名称（行首）：SN + 型号标识 tag（WTUVL 不渲染型号 tag）
-        show_model_tag = not self.sn.upper().startswith("WTUVL")
-        if self.sn.upper().startswith("GF515"):
+        # 传感器名称（行首）：SN + 型号标识 tag（仅 GF515/GF220/GF225 渲染型号 tag）
+        sn_upper = self.sn.upper()
+        if sn_upper.startswith("GF515"):
             model_tag = "GF515"
             tag_color = "#60a5fa"  # 蓝
-        elif self.sn.upper().startswith("GF220"):
+        elif sn_upper.startswith("GF220"):
             model_tag = "GF220"
             tag_color = "#34d399"  # 绿
-        else:
+        elif sn_upper.startswith("GF225"):
             model_tag = "GF225"
             tag_color = "#f59e0b"  # 橙
+        else:
+            model_tag = None
+        show_model_tag = model_tag is not None
         name_col = QWidget()
         name_l = QVBoxLayout(name_col)
         name_l.setContentsMargins(0, 0, 0, 0)
@@ -203,7 +206,15 @@ class SensorRowWidget(QFrame):
     def update_data(self, data):
         # print("UPDATE_DATA", data)
         if VTSDataType.WARPED_IMG in data:
-            self.raw_view.set_image(data[VTSDataType.WARPED_IMG])
+            img = data[VTSDataType.WARPED_IMG]
+            # WTUVL 系列按 SN 中 WTUVL 后首位数字裁剪底部无效区域：2 -> 5px，3 -> 10px。
+            if img is not None and self.sn.upper().startswith("WTUVL"):
+                suffix = self.sn.upper()[len("WTUVL"):]
+                digit = next((ch for ch in suffix if ch.isdigit()), None)
+                crop_px = {"2": 5, "3": 10}.get(digit, 0)
+                if crop_px and getattr(img, "shape", (0,))[0] > crop_px:
+                    img = img[:-crop_px]
+            self.raw_view.set_image(img)
         if VTSDataType.DEPTH_MAP in data:
             self.depth_view.set_depth(data[VTSDataType.DEPTH_MAP])
         if VTSDataType.MARKER_IMG in data:
