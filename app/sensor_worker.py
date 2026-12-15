@@ -146,21 +146,6 @@ class SensorWorker(QThread):
                 force_model_path, _ = _find_model_path(self._weight_dir, sn)
                 if force_model_path:
                     self.weight_status.emit(True, f"已加载自定义权重: {os.path.basename(force_model_path)}")
-                else:
-                    self.error_occurred.emit(
-                        f"未找到与当前传感器SN({sn})匹配的权重文件",
-                        f"请在权重目录中确认:\n"
-                        f"1. 存在名为 \"{sn}\" 的子文件夹\n"
-                        f"2. 子文件夹中包含 \"{sn}.onnx.enc\" 或其他 .onnx.enc 文件\n\n"
-                        f"当前权重目录: {self._weight_dir}"
-                    )
-                    return
-            else:
-                self.error_occurred.emit(
-                    "未设置权重目录",
-                    "请先选择自定义权重目录"
-                )
-                return
 
             kwargs = dict(
                 config=self._config,
