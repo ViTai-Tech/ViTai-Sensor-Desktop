@@ -102,6 +102,7 @@ class SensorWorker(QThread):
     disconnected = pyqtSignal()
     no_signal = pyqtSignal()  # 无新帧（VTS-5004 / 传感器拔掉），对应行应显示“无信号”
     weight_status = pyqtSignal(bool, str)
+    calibrated = pyqtSignal()  # 重新校准完成：遮层需要按下一帧重算一次
 
     def __init__(self, config, marker_size=9, marker_offsets=None, weight_dir=None,
                  display_freq=15, heavy_freq=30, parent=None):
@@ -137,30 +138,12 @@ class SensorWorker(QThread):
             force_model_path = None
             if self._weight_dir:
                 sn = self._config.SN if hasattr(self._config, 'SN') else ''
-                if not sn:
-                    self.error_occurred.emit(
-                        "无法获取传感器序列号(SN)",
-                        "请检查传感器是否正确连接"
-                    )
-                    return
-                force_model_path, _ = _find_model_path(self._weight_dir, sn)
+                if sn:
+                    force_model_path, _ = _find_model_path(self._weight_dir, sn)
                 if force_model_path:
                     self.weight_status.emit(True, f"已加载自定义权重: {os.path.basename(force_model_path)}")
                 else:
-                    self.error_occurred.emit(
-                        f"未找到与当前传感器SN({sn})匹配的权重文件",
-                        f"请在权重目录中确认:\n"
-                        f"1. 存在名为 \"{sn}\" 的子文件夹\n"
-                        f"2. 子文件夹中包含 \"{sn}.onnx.enc\" 或其他 .onnx.enc 文件\n\n"
-                        f"当前权重目录: {self._weight_dir}"
-                    )
-                    return
-            else:
-                self.error_occurred.emit(
-                    "未设置权重目录",
-                    "请先选择自定义权重目录"
-                )
-                return
+                    self.weight_status.emit(False, "未找到匹配权重，使用默认模型")
 
             kwargs = dict(
                 config=self._config,
@@ -191,6 +174,7 @@ class SensorWorker(QThread):
                 if self._do_calibrate:
                     self._vtsensor.calibrate()
                     self._do_calibrate = False
+                    self.calibrated.emit()
                     merged = {}
                     last_heavy_time = 0.0
                     continue
@@ -257,9 +241,17 @@ class SensorWorker(QThread):
         except Exception as e:
             self.error_occurred.emit(str(e), "")
         finally:
-            if self._vtsensor:
-                self._vtsensor.release()
+            # 先清状态：release() 在拔线/掉流时可能抛 VTS-5004（No new frame within），
+            # 不能让它覆盖 run() 中已处理的错误，也不能阻止 disconnected 信号。
             self._running = False
+            sensor = self._vtsensor
+            self._vtsensor = None
+            if sensor is not None:
+                try:
+                    sensor.release()
+                except Exception as e:  # noqa: BLE001 清理失败不影响线程退出
+                    if not _is_no_frame_error(e):
+                        print(f"[SensorWorker] release failed: {e}")
             self.disconnected.emit()
 
     def latest_data(self):

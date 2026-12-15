@@ -21,6 +21,58 @@ BUILD_INFO_FILE = PROJECT_ROOT / "app" / "build_info.py"
 # PyInstaller 无法静态发现该数据文件，必须显式收集。
 SDK_PACKAGE_ALLOWLIST = {"pyvitaisdk", "vitai_marker"}
 
+# SDK wheel 实际提供的 Python 导入模块名。发行包名（wheel 文件名前缀）
+# 可能随 SDK 版本变化（pyvitaisdk4bc / pyvitaisdk4lh 等），但导入模块名
+# 保持在有限集合内，因此从 wheel 内容识别即可兼容新的发行包。
+SDK_MODULES = ("pyvitaisdk", "bcvts_gel")
+
+
+def _inspect_sdk_wheel(wheel):
+    """Return (distribution, module) for an SDK wheel, otherwise None."""
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            names = archive.namelist()
+            metadata_name = next(
+                (
+                    name for name in names
+                    if name.endswith(".dist-info/METADATA")
+                ),
+                None,
+            )
+            if metadata_name is None:
+                return None
+            metadata = archive.read(metadata_name).decode(
+                "utf-8", "replace"
+            )
+            top_levels = {
+                name.split("/", 1)[0] for name in names if "/" in name
+            }
+    except (OSError, zipfile.BadZipFile):
+        return None
+
+    distribution = next(
+        (
+            line.split(":", 1)[1].strip()
+            for line in metadata.splitlines()
+            if line.startswith("Name:")
+        ),
+        "",
+    )
+    if not distribution:
+        return None
+
+    module = (
+        distribution
+        if distribution in SDK_MODULES and distribution in top_levels
+        else next(
+            (name for name in SDK_MODULES if name in top_levels),
+            None,
+        )
+    )
+    if module is None:
+        return None
+    return distribution, module
+
 
 def get_git_branch():
     """
@@ -57,6 +109,24 @@ def get_git_branch():
 
         return commit or "unknown"
 
+    except (
+        subprocess.CalledProcessError,
+        FileNotFoundError,
+        OSError,
+    ):
+        return "unknown"
+
+
+def get_git_commit_id():
+    """获取当前 commit id 的后 6 位，Git 不可用时返回 unknown。"""
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=PROJECT_ROOT,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return commit[-6:] if commit else "unknown"
     except (
         subprocess.CalledProcessError,
         FileNotFoundError,
@@ -111,16 +181,21 @@ def get_wheel_path():
     else:
         raise RuntimeError(f"Unsupported platform: {sys.platform}")
 
-    wheels = sorted(
+    candidates = sorted(
         path
         for path in wheel_dir.glob(f"*-py3-none-{platform_tag}.whl")
         if path.is_file()
-        and path.name.startswith(("pyvitaisdk-", "pyvitaisdk4bc-", "bcvts_gel-"))
     )
+    wheels = [
+        path
+        for path in candidates
+        if _inspect_sdk_wheel(path) is not None
+    ]
     if len(wheels) != 1:
         raise RuntimeError(
             f"Expected exactly one {platform_tag} SDK wheel in {wheel_dir}; "
             f"found: {[path.name for path in wheels]}. "
+            f"All wheels: {[path.name for path in candidates]}. "
             "Move unused SDK wheels out of wheel/ before building."
         )
     return wheels[0]
@@ -128,11 +203,10 @@ def get_wheel_path():
 
 def get_sdk_names(wheel):
     """Wheel distribution names may differ from Python import names."""
-    distribution = wheel.name.split("-", 1)[0]
-    if distribution not in ("pyvitaisdk", "pyvitaisdk4bc", "bcvts_gel"):
+    sdk = _inspect_sdk_wheel(wheel)
+    if sdk is None:
         raise ValueError(f"Unsupported SDK wheel: {wheel.name}")
-    module = "bcvts_gel" if distribution == "bcvts_gel" else "pyvitaisdk"
-    return distribution, module
+    return sdk
 
 
 def get_sdk_packages(wheel):
@@ -161,16 +235,17 @@ def get_sdk_packages(wheel):
 
 def write_build_info(wheel_path):
     """
-    将应用版本、Git 分支和实际使用的 SDK wheel 信息
+    将应用版本、Git 分支、commit id 和实际使用的 SDK wheel 信息
     写入 app/build_info.py。
 
     main_window.py 运行时只读取该模块，
     不需要执行 Git 命令，也不需要重新扫描 wheel。
 
-    返回识别到的版本号，供构建产物命名使用。
+    返回 (版本号, commit id 后 6 位)，供构建产物命名使用。
     """
     git_branch = get_git_branch()
     app_version = get_app_version(git_branch)
+    commit_id = get_git_commit_id()
 
     # 例如：
     # pyvitaisdk4bc-1.0.13-py3-none-win_amd64.whl
@@ -188,6 +263,7 @@ Do not edit the build constants manually.
 
 APP_VERSION = {app_version!r}
 GIT_BRANCH = {git_branch!r}
+GIT_COMMIT = {commit_id!r}
 SDK_WHEEL = {sdk_wheel!r}
 SDK_MODULE = {sdk_module!r}
 
@@ -226,10 +302,11 @@ def get_window_title(
     print("[Build Info]")
     print(f"      Version    : {app_version}")
     print(f"      Git branch : {git_branch}")
+    print(f"      Git commit : {commit_id}")
     print(f"      SDK wheel  : {sdk_wheel}")
     print(f"      Output     : {BUILD_INFO_FILE}")
 
-    return app_version
+    return app_version, commit_id
 
 
 def install_sdk(wheel):
@@ -270,15 +347,23 @@ def get_app_data_files():
         if path.is_file()
         and path.suffix.lower() in {".png", ".jpg", ".jpeg"}
     )
+    # WTUVL mask 叠加依赖 app/onnx 下的模型；运行时代码从
+    # _MEIPASS/app/onnx 读取，必须显式打包，否则功能静默回退原图。
+    assets.extend(
+        f"app/onnx/{path.name}"
+        for path in sorted((PROJECT_ROOT / "app" / "onnx").iterdir())
+        if path.is_file()
+        and path.suffix.lower() == ".onnx"
+    )
     return [asset for asset in assets if (PROJECT_ROOT / asset).is_file()]
 
 
-def build_exe(wheel, app_version):
+def build_exe(wheel, app_version, commit_id):
     """Build the single-file executable with PyInstaller."""
     sdk_distribution, sdk_module = get_sdk_names(wheel)
     excluded_sdk = "pyvitaisdk" if sdk_module == "bcvts_gel" else "bcvts_gel"
     sep = ";" if sys.platform == "win32" else ":"
-    name = f"ViTaiStudio-{app_version}"
+    name = f"ViTaiStudio-{app_version}-{commit_id}"
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -296,6 +381,11 @@ def build_exe(wheel, app_version):
         sdk_packages.append(sdk_module)
     for package in sdk_packages:
         cmd += ["--collect-all", package]
+
+    if sys.platform == "win32":
+        # duvc-ctl：C++ 扩展 + delvewheel 附带的 DLL，必须整体收集；
+        # Linux 用 V4L2 读取相机参数，没有该依赖。
+        cmd += ["--collect-all", "duvc_ctl"]
 
     cmd += [
         "--copy-metadata", sdk_distribution,
@@ -354,9 +444,10 @@ def main():
     #
     # APP_VERSION = "1.0.1"
     # GIT_BRANCH = "dev-1.0.1"
+    # GIT_COMMIT = "a1b2c3"
     # SDK_WHEEL = "pyvitaisdk4bc-1.0.13-py3-none-win_amd64"
     # ---------------------------------------------------------
-    app_version = write_build_info(wheel)
+    app_version, commit_id = write_build_info(wheel)
 
     print()
 
@@ -371,7 +462,7 @@ def main():
 
     print()
 
-    build_exe(wheel, app_version)
+    build_exe(wheel, app_version, commit_id)
 
     dist = PROJECT_ROOT / "dist"
 
@@ -379,11 +470,11 @@ def main():
     print("[4/4] Build complete!")
 
     exe_name = (
-        f"ViTaiStudio-{app_version}.exe"
+        f"ViTaiStudio-{app_version}-{commit_id}.exe"
         if sys.platform == "win32"
-        else f"ViTaiStudio-{app_version}"
+        else f"ViTaiStudio-{app_version}-{commit_id}"
     )
-    output_dir = dist / f"ViTaiStudio-{app_version}"
+    output_dir = dist / f"ViTaiStudio-{app_version}-{commit_id}"
 
     print(f"      Output: {output_dir / exe_name}")
     print(f"      Distribute the whole directory: {output_dir}")

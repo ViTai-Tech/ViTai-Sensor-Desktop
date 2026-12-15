@@ -351,6 +351,9 @@ class ViewerPage(QWidget):
             worker.no_signal.connect(
                 lambda sn=sn: self._on_no_signal(sn)
             )
+            worker.calibrated.connect(
+                lambda sn=sn: self.multi_viewer.invalidate_overlay_mask(sn)
+            )
             worker.weight_status.connect(self._on_weight_status)
             self._workers[sn] = worker
             worker.start()

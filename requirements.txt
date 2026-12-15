@@ -2,7 +2,21 @@ PyQt6>=6.5.0
 pyqtgraph>=0.13.0
 opencv-python>=4.8.0
 numpy>=1.24.0
+# UVC 相机参数读取（自动曝光等，app/widgets/device_panel.py 使用）
+# 仅有 Windows wheel；Linux 走 app/v4l2_probe.py 的 V4L2 ioctl，不装该依赖
+duvc-ctl==2.1.0; sys_platform == "win32"
 pyinstaller
 moderngl>=5.10
 # 仅需 Essentials（QtCore/QtGui/QtWidgets/QtOpenGL），不必装带 WebEngine 的完整 PySide6
 PySide6-Essentials>=6.6
+
+# WTUVL WARPED_IMG 分割叠加（app/warped_img_mask.py，test4.md）
+torch<=2.15.0
+onnxruntime-gpu==1.23
+ultralytics
+# onnxruntime-gpu 1.23 在 Linux 上需要 CUDA 12 运行库；Windows 版本自带 DLL，无需安装
+nvidia-cublas-cu12; sys_platform == "linux"
+nvidia-cudnn-cu12; sys_platform == "linux"
+nvidia-cufft-cu12; sys_platform == "linux"
+nvidia-curand-cu12; sys_platform == "linux"
+nvidia-cuda-runtime-cu12; sys_platform == "linux"

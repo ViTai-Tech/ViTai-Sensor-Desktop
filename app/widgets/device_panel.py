@@ -1,5 +1,7 @@
 import os
 import json
+import gc
+import time
 
 from PyQt6.QtWidgets import (
     QWidget,
@@ -19,9 +21,34 @@ from app.sdk import VTSDeviceFinder, VTSError
 
 from app.widgets.checkable_combo import CheckableComboBox
 from app.sensor_categories import filter_sns_by_category
+from app import camera_params
+
+# duvc-ctl：Windows DirectShow UVC 相机控制库（用于读取相机参数 / 自动曝光）
+try:
+    import duvc_ctl as _duvc
+except Exception as _duvc_import_exc:  # 未安装或平台不支持时，窗口仍可正常打开
+    _duvc = None
+    _DUVC_IMPORT_ERROR = str(_duvc_import_exc)
+else:
+    _DUVC_IMPORT_ERROR = ""
+
+# V4L2：Linux 下的相机参数读取（Windows 走上面的 duvc-ctl）
+try:
+    from app import v4l2_probe as _v4l2
+except Exception:  # 导入失败时退化为不读取参数，窗口仍可正常打开
+    _v4l2 = None
+
+
+def _normalize_duvc_path(path):
+    """duvc 路径去掉 DirectShow 的 #{GUID}\\global 后缀，与 SDK 的 device_path 对齐。"""
+    if not path:
+        return ""
+    return path.split("#{", 1)[0].rstrip("#\\/")
 
 
 class DeviceScanWorker(QThread):
+    """VTS SDK 传感器 SN 扫描（首页 HomePage 复用，保持原有返回类型）。"""
+
     devices_found = pyqtSignal(list)
     scan_error = pyqtSignal(str)
 
@@ -212,6 +239,56 @@ class DevicePanel(QWidget):
         if self._last_raw_sns is not None:
             self._apply_devices(list(self._last_raw_sns))
 
+    @staticmethod
+    def _build_sdk_sn_by_path():
+        """用 SDK 的 device_path 建立 设备路径 -> SN 映射。
+
+        Windows:  \\\\?\\usb#vid_...&mi_00#8&xxxxxxxx&0&0000
+                  duvc 路径在此基础上多出 DirectShow 的 #{GUID}\\global 后缀，
+                  两者前缀一致，去掉后缀即可对齐。
+        Linux:    /dev/videoN（或 /dev/v4l/by-path/...），V4L2 直接按节点读取。
+        """
+        mapping = {}
+        try:
+            finder = VTSDeviceFinder()
+            for config in finder.get_devices():
+                sn = getattr(config, "SN", "") or ""
+                path = getattr(config, "device_path", "") or ""
+                if not path and _sys.platform.startswith("linux"):
+                    # Linux SDK 的 VTSDeviceConfig 只有 index，没有 device_path；
+                    # index 即相机图像节点号 /dev/videoN（metadata 节点为 N+1）。
+                    index = getattr(config, "index", None)
+                    if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+                        path = f"/dev/video{index}"
+                if path and sn:
+                    mapping[path.lower()] = sn
+        except Exception:
+            pass
+        return mapping
+
+    @classmethod
+    def _build_sdk_path_by_sn(cls):
+        """SN -> device_path 映射（Linux 下交给 V4L2 读取用）。"""
+        return {
+            sn: path for path, sn in cls._build_sdk_sn_by_path().items()
+        }
+
+    def _duvc_device_by_sn(self):
+        """建立 SDK SN -> duvc Device 的映射（供连接前读取 AE 使用）。"""
+        mapping = {}
+        if _duvc is None:
+            return mapping
+        try:
+            sn_by_path = self._build_sdk_sn_by_path()
+            for dev in _duvc.list_devices():
+                path = _normalize_duvc_path(getattr(dev, "path", "")).lower()
+                sn = sn_by_path.get(path)
+                if sn:
+                    mapping[sn] = dev
+        except Exception:
+            pass
+        return mapping
+
     def _on_scan_result(self, sns):
         # 设备列表未变化时直接跳过，避免每 2 秒重建下拉框导致滚动位置被重置、
         # 勾选状态与展开状态被打断（下拉框"弹回顶部"）。
@@ -249,6 +326,120 @@ class DevicePanel(QWidget):
         self.sn_check_combo.add_placeholder("错误")
         self._update_buttons()
 
+    def _probe_camera_params(self, sns):
+        """连接前读取各 SN 的相机参数，按平台分派到对应实现。
+
+        两种实现都必须在 SDK 占用相机之前执行：Windows 用 duvc-ctl 打开
+        DirectShow 相机，Linux 用 V4L2 ioctl 打开设备节点。参数按 SN 保存到
+        app.camera_params，供放大窗口右侧面板展示，不在顶部 header 显示。
+        """
+        if not sns:
+            return
+        if _duvc is not None:
+            self._probe_duvc_params(sns)
+        elif _v4l2 is not None:
+            self._probe_v4l2_params(sns)
+
+    def _probe_duvc_params(self, sns):
+        """Windows：用 duvc-ctl 读取各 SN 的相机参数，读完立即释放相机。
+
+        每个相机读完即 close()，最后留出一点时间给 DirectShow 释放筛选图，
+        再交回原逻辑用 VTSensor 打开。
+        """
+        prop_pairs = (
+            ("brightness", _duvc.VidProp.Brightness),
+            ("contrast", _duvc.VidProp.Contrast),
+            ("hue", _duvc.VidProp.Hue),
+            ("saturation", _duvc.VidProp.Saturation),
+            ("sharpness", _duvc.VidProp.Sharpness),
+            ("gamma", _duvc.VidProp.Gamma),
+            ("white_balance", _duvc.VidProp.WhiteBalance),
+            ("backlight", _duvc.VidProp.BacklightCompensation),
+            ("gain", _duvc.VidProp.Gain),
+        )
+        device_by_sn = self._duvc_device_by_sn()
+        for sn in sns:
+            dev = device_by_sn.get(sn)
+            if dev is None:
+                camera_params.save(sn, {
+                    "auto_exposure": "未找到相机",
+                    "auto_white_balance": "未找到相机",
+                    "power_line_frequency": "未找到相机",
+                })
+                continue
+            params = {}
+            cam = None
+            try:
+                cam = _duvc.CameraController(device=dev)
+                for key, prop in prop_pairs:
+                    result = cam.core.get(prop)
+                    params[key] = (
+                        result.value().value if result.is_ok() else "--"
+                    )
+                exposure = cam.core.get(_duvc.CamProp.Exposure)
+                if exposure.is_ok():
+                    setting = exposure.value()
+                    params["exposure"] = setting.value
+                    mode = str(_duvc.to_string(setting.mode)).upper()
+                    state = {"AUTO": "开启", "MANUAL": "关闭"}.get(
+                        mode, f"未知({mode})"
+                    )
+                else:
+                    params["exposure"] = "--"
+                    state = "读取失败"
+                params["auto_exposure"] = state
+
+                wb = cam.core.get(_duvc.VidProp.WhiteBalance)
+                if wb.is_ok():
+                    wb_mode = str(_duvc.to_string(wb.value().mode)).upper()
+                    params["auto_white_balance"] = {
+                        "AUTO": "开启", "MANUAL": "关闭"
+                    }.get(wb_mode, f"未知({wb_mode})")
+                else:
+                    params["auto_white_balance"] = "读取失败"
+
+                plf = cam.core.get(_duvc.VidProp.PowerLineFrequency)
+                if plf.is_ok():
+                    params["power_line_frequency"] = {
+                        1: "50Hz", 2: "60Hz"
+                    }.get(plf.value().value, "关闭")
+                else:
+                    params["power_line_frequency"] = "读取失败"
+            except Exception:
+                for key in ("auto_exposure", "auto_white_balance",
+                            "power_line_frequency"):
+                    params.setdefault(key, "读取异常")
+            finally:
+                camera_params.save(sn, params)
+                if cam is not None:
+                    try:
+                        cam.close()
+                    except Exception:
+                        pass
+                    del cam
+        gc.collect()
+        time.sleep(0.05)
+
+    def _probe_v4l2_params(self, sns):
+        """Linux：按 SDK 给出的设备节点（/dev/videoN）读取 V4L2 相机参数。
+
+        每次读取单独打开并立即关闭设备节点，不留句柄；同样要在 SDK
+        打开相机之前执行。
+        """
+        path_by_sn = self._build_sdk_path_by_sn()
+        for sn in sns:
+            path = path_by_sn.get(sn, "")
+            params = _v4l2.read_params(path) if path else None
+            if params is None:
+                reason = "读取失败" if path else "未找到相机"
+                camera_params.save(sn, {
+                    "auto_exposure": reason,
+                    "auto_white_balance": reason,
+                    "power_line_frequency": reason,
+                })
+            else:
+                camera_params.save(sn, params)
+
     def _on_connect(self):
         sns = self.sn_check_combo.checked_items()
         if not sns:
@@ -258,37 +449,12 @@ class DevicePanel(QWidget):
             )
             return
 
-        # 防呆：必须已选择权重目录
-        if not self._weight_dir:
-            QMessageBox.critical(
-                self, "未选择权重目录",
-                "请先点击【权重目录】按钮，选择包含传感器权重文件的目录后再连接。\n\n"
-                "权重目录中应包含按传感器SN命名的子文件夹（如 S12345678/），"
-                "每个子文件夹中存放对应的ONNX模型文件。"
-            )
-            return
-        valid, err_msg = self._validate_weight_dir(self._weight_dir)
-        if not valid:
-            QMessageBox.critical(
-                self, "权重目录无效",
-                f"当前权重目录校验失败：{err_msg}\n\n"
-                "请重新选择有效的权重目录后再连接。"
-            )
-            return
+        # 连接前先读相机参数并按 SN 保存（此时相机尚未被 SDK 占用），读完即关闭
+        self._probe_camera_params(sns)
 
         configs = []
         finder = VTSDeviceFinder()
         for sn in sns:
-            # 防呆：每个传感器都必须有对应的权重子文件夹
-            if not self._find_sn_weight_folder(self._weight_dir, sn):
-                QMessageBox.critical(
-                    self, "未找到匹配的权重文件",
-                    f"在权重目录中未找到与传感器SN({sn})匹配的子文件夹。\n\n"
-                    f"请确认权重目录中存在名为\"{sn}\"或包含\"{sn}\"的子文件夹，"
-                    "且其中包含ONNX模型文件。\n\n"
-                    f"当前权重目录: {self._weight_dir}"
-                )
-                return
             config = finder.get_device_by_sn(sn)
             if config is None:
                 QMessageBox.warning(
@@ -470,15 +636,6 @@ class DevicePanel(QWidget):
         start = self._weight_dir if self._weight_dir else ""
         d = QFileDialog.getExistingDirectory(self, "选择自定义权重目录", start)
         if d:
-            valid, err_msg = self._validate_weight_dir(d)
-            if not valid:
-                QMessageBox.critical(
-                    self, "权重目录无效",
-                    f"权重目录校验失败：{err_msg}\n\n"
-                    "请选择一个包含按传感器SN命名的子文件夹的目录，"
-                    "每个子文件夹中应包含对应的ONNX权重文件。"
-                )
-                return
             self._weight_dir = d
             name = os.path.basename(d) or d
             self.weight_label.setText(name)

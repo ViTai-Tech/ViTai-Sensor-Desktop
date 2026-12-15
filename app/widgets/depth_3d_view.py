@@ -1235,6 +1235,10 @@ class DepthViewWidget(QStackedWidget):
         return self._mode
 
     # ----------------------------------------------------------- public API
+    def set_sensor_sn(self, sn: str) -> None:
+        """同步传感器 SN，2D 深度图放大窗口据此取该 SN 保存的相机参数。"""
+        self.view_2d.set_sensor_sn(sn)
+
     def set_orientation_fix(self, enabled: bool) -> None:
         self.view_2d.set_orientation_fix(bool(enabled))
         self.view_3d.set_orientation_fix(bool(enabled))
